@@ -160,3 +160,21 @@ input, select { font-family: inherit; -webkit-user-select: text; user-select: te
 .sq-side { min-width: 400px; }
 .sq-wrap.portrait .sq-side { min-width: 0; }
 .sq-wrap.portrait .sq-side { max-width: none; }
+.ws-cell.drag { background: #FBE7B0; -webkit-box-shadow: inset 0 0 0 3px #C98A1B; box-shadow: inset 0 0 0 3px #C98A1B; }
+
+/* The page itself never scrolls; only #app does. This stops Chrome's pull-to-refresh. */
+html, body { overflow: hidden; overscroll-behavior: none; }
+#app { height: 100%; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+.content { -webkit-flex: 1 0 auto; flex: 1 0 auto; }
+
+/* ---------- market sums: "you have" then "you buy" ---------- */
+.mk-step { display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center; -webkit-justify-content: center; justify-content: center; margin: 4px 0; }
+.mk-label { font-size: 26px; color: #5b6b72; width: 130px; text-align: right; margin-right: 18px; }
+.mk-step .receipt { margin: 0; }
+.mk-question { font-size: 32px; font-weight: bold; margin-top: 10px; }
+.cash { display: inline-block; font-weight: bold; color: #1F2A30; }
+.cash.note { background: #CFE3C2; border: 3px solid #5D8A4A; border-radius: 8px; padding: 6px 34px; font-size: 40px; }
+.cash.coin {
+  background: #F2C14E; border: 3px solid #C98A1B; border-radius: 50%; width: 92px; height: 92px; font-size: 32px;
+  display: -webkit-inline-flex; display: inline-flex; -webkit-align-items: center; align-items: center; -webkit-justify-content: center; justify-content: center;
+}

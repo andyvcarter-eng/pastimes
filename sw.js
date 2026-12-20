@@ -1,6 +1,6 @@
 // Offline support: keeps the games working with no internet once installed.
 // Bump CACHE when any file changes so tablets pick up the new version.
-var CACHE = 'pastimes-v1';
+var CACHE = 'pastimes-v3';
 var FILES = ['./', 'index.html', 'app.js', 'style.css', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', function (e) {

@@ -31,6 +31,9 @@
     if (s.voice === undefined) s.voice = true;
     if (s.sound === undefined) s.sound = true;
     if (!s.name) s.name = '';
+    if (s.fullscreen === undefined) s.fullscreen = true;
+    if (!s.rate) s.rate = 0.85;
+    if (!s.voiceName) s.voiceName = '';
     return s;
   }
 
@@ -98,12 +101,19 @@
    * Voice and sound
    * ===================================================================== */
   var gbVoice = null;
+  // English voices the tablet offers (used by the voice chooser in Helper settings)
+  function englishVoices() {
+    if (!window.speechSynthesis) return [];
+    var vs = window.speechSynthesis.getVoices() || [], out = [];
+    for (var i = 0; i < vs.length; i++) if (/^en/i.test(vs[i].lang)) out.push(vs[i]);
+    return out;
+  }
   function pickVoice() {
     if (!window.speechSynthesis) return;
-    var vs = window.speechSynthesis.getVoices() || [];
-    for (var i = 0; i < vs.length; i++) {
-      if (/en[-_]GB/i.test(vs[i].lang)) { gbVoice = vs[i]; return; }
-    }
+    var vs = englishVoices(), wanted = settings().voiceName, i;
+    gbVoice = null;
+    for (i = 0; i < vs.length; i++) if (wanted && vs[i].name === wanted) { gbVoice = vs[i]; return; }
+    for (i = 0; i < vs.length; i++) if (/en[-_]GB/i.test(vs[i].lang)) { gbVoice = vs[i]; return; }
   }
   if (window.speechSynthesis) {
     pickVoice();
@@ -116,9 +126,17 @@
       var u = new window.SpeechSynthesisUtterance(text);
       u.lang = 'en-GB';
       if (gbVoice) u.voice = gbVoice;
-      u.rate = 0.85;
+      u.rate = settings().rate;
       window.speechSynthesis.speak(u);
     } catch (e) {}
+  }
+  // How long to wait before moving on: long enough for the spoken words
+  // to finish, plus a short breather. Never less than 3 seconds.
+  function pauseFor(text) {
+    var s = settings();
+    var words = (text || '').split(/\s+/).length;
+    var speech = s.voice ? words * 430 * (0.85 / s.rate) : 0;
+    return Math.max(3000, Math.round(speech + 1800));
   }
   function hush() { try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch (e) {} }
 
@@ -160,11 +178,99 @@
     hush(); clearTimers(); onResize = null;
     APP.innerHTML = '';
     screenFn(arg);
+    APP.scrollTop = 0;
     window.scrollTo(0, 0);
+    rememberScreen(screenFn);
     if (screenFn !== home && !(history.state && history.state.inner)) {
       try { history.pushState({ inner: 1 }, ''); } catch (e) {}
     }
   }
+
+  // If the page is reloaded by accident, reopen the game that was being played
+  // (word search and number square also keep their puzzle; see saveState).
+  function screenId(fn) {
+    for (var i = 0; i < GAMES.length; i++) if (GAMES[i].screen === fn) return GAMES[i].id;
+    return 'home';
+  }
+  function rememberScreen(fn) { store.set('last_screen', { id: screenId(fn), t: Date.now() }); }
+  function resumeScreen() {
+    var last = store.get('last_screen', null);
+    if (last && Date.now() - last.t < 60 * 60e3) {
+      for (var i = 0; i < GAMES.length; i++) if (GAMES[i].id === last.id) return GAMES[i].screen;
+    }
+    return home;
+  }
+
+  /* ---- Touch handling built for older hands ----
+   * 1. Taps: Chrome ignores a tap if another finger or thumb is already resting
+   *    on the screen (it treats it as a two-finger gesture), and it also ignores
+   *    a slow press (it becomes a "long press"). So every finger is tracked on
+   *    its own, and any short, still touch on a button counts as a tap,
+   *    whatever other fingers are doing and however slowly it is pressed.
+   * 2. Swipes: Chrome reloads the page when you pull down at the top. The page
+   *    itself never scrolls (only #app does), and downward drags at the top and
+   *    drags inside the game areas are cancelled. */
+  var TAPPABLE = 'button, .ws-cell, .sq-cell, .tile';
+  function matches(node, sel) {
+    var f = node.matches || node.webkitMatchesSelector || node.msMatchesSelector;
+    return f ? f.call(node, sel) : false;
+  }
+  function closestEl(node, sel) {
+    while (node && node.nodeType === 1) { if (matches(node, sel)) return node; node = node.parentNode; }
+    return null;
+  }
+  function isFormField(node) { return !!closestEl(node, 'input, textarea, select, label'); }
+
+  var fingers = {}; // touch identifier -> where and when it started
+  document.addEventListener('touchstart', function (e) {
+    for (var i = 0; i < e.changedTouches.length; i++) {
+      var t = e.changedTouches[i];
+      fingers[t.identifier] = { x: t.clientX, y: t.clientY, t: Date.now(), target: t.target };
+    }
+  }, { passive: false });
+  document.addEventListener('touchmove', function (e) {
+    for (var i = 0; i < e.changedTouches.length; i++) {
+      var t = e.changedTouches[i], f = fingers[t.identifier];
+      if (!f) continue;
+      var dy = t.clientY - f.y;
+      var inGame = closestEl(f.target, '.ws-grid, .sq, .choices, .pad');
+      if (inGame || (dy > 0 && APP.scrollTop <= 0)) { if (e.cancelable !== false) e.preventDefault(); return; }
+    }
+  }, { passive: false });
+  document.addEventListener('touchend', function (e) {
+    for (var i = 0; i < e.changedTouches.length; i++) {
+      var t = e.changedTouches[i], f = fingers[t.identifier];
+      delete fingers[t.identifier];
+      if (!f || isFormField(f.target)) continue;
+      if (!document.body.contains(f.target)) continue; // the screen changed under this finger
+      var moved = Math.abs(t.clientX - f.x) + Math.abs(t.clientY - f.y);
+      if (moved > 24 || Date.now() - f.t > 2500) continue; // a swipe or a very long rest, not a tap
+      var under = document.elementFromPoint(t.clientX, t.clientY) || f.target;
+      var hit = closestEl(under, TAPPABLE) || closestEl(f.target, TAPPABLE);
+      if (!hit || hit.disabled) continue;
+      if (e.cancelable !== false) e.preventDefault(); // stop Chrome's own click, so it never counts twice
+      hit.click();
+    }
+  }, { passive: false });
+  document.addEventListener('touchcancel', function (e) {
+    for (var i = 0; i < e.changedTouches.length; i++) delete fingers[e.changedTouches[i].identifier];
+  });
+  // no "copy / select" pop-up on a long press
+  document.addEventListener('contextmenu', function (e) { if (!isFormField(e.target)) e.preventDefault(); });
+
+  /* ---- Full screen: hides Chrome's address bar, which also stops pull-to-refresh ----
+   * Browsers only allow this after a tap, so it is requested on the first tap. */
+  function isFullscreen() {
+    return !!(document.fullscreenElement || document.webkitFullscreenElement || document.webkitCurrentFullScreenElement);
+  }
+  function enterFullscreen() {
+    if (isFullscreen()) return;
+    var d = document.documentElement;
+    var f = d.requestFullscreen || d.webkitRequestFullscreen || d.webkitRequestFullScreen;
+    if (!f) return;
+    try { var p = f.call(d); if (p && p.then) p.then(null, function () {}); } catch (e) {}
+  }
+  document.addEventListener('click', function () { if (settings().fullscreen) enterFullscreen(); }, true);
   function goHome() {
     if (history.state && history.state.inner) history.back();
     else go(home);
@@ -308,11 +414,16 @@
 
   function wordSearch() {
     var level = getLevel('words', 2, WS_MAX);
-    var ws = buildWordSearch(level);
+    // carry on with an unfinished puzzle if there is one
+    var saved = store.get('ws_state', null);
+    var ws = saved && saved.ws ? saved.ws : buildWordSearch(level);
     var c = screen('Word Search');
-    var hints = 0, sel = null, foundCount = 0, hintWord = null, hintStep = 0;
+    var hints = saved ? saved.hints || 0 : 0, sel = null, foundCount = 0, hintWord = null, hintStep = 0;
+    if (saved) { level = saved.level || level; ws.words.forEach(function (w) { if (w.found) foundCount++; }); }
+    function saveState() { store.set('ws_state', { ws: ws, hints: hints, level: level }); }
+    saveState();
 
-    c.appendChild(el('div', { 'class': 'instruction', text: 'Tap the first letter of a word, then its last letter.' }));
+    c.appendChild(el('div', { 'class': 'instruction', text: 'Swipe across a word, or tap its first and last letters.' }));
     var wrap = el('div', { 'class': 'ws-wrap' });
     var gridEl = el('div', { 'class': 'ws-grid' });
     var cells = [];
@@ -320,8 +431,8 @@
       var rowEl = el('div', { 'class': 'ws-row' });
       cells.push([]);
       for (var col = 0; col < ws.size; col++) {
-        var cell = el('div', { 'class': 'ws-cell', text: ws.grid[r][col] });
-        (function (rr, cc) { cell.addEventListener('click', function () { tap(rr, cc); }); })(r, col);
+        var cell = el('div', { 'class': 'ws-cell', text: ws.grid[r][col], 'data-r': r, 'data-c': col });
+        (function (rr, cc) { cell.addEventListener('click', function () { if (!justDragged) tap(rr, cc); }); })(r, col);
         cells[r].push(cell);
         rowEl.appendChild(cell);
       }
@@ -351,7 +462,13 @@
     }
     layout();
     onResize = layout;
-    say('Word search. The theme is ' + ws.theme + '. Tap the first letter of a word, then its last letter.');
+    // show words already found in a resumed puzzle
+    ws.words.forEach(function (w, i) {
+      if (!w.found) return;
+      for (var k = 0; k < w.word.length; k++) addClass(cells[w.r + w.dr * k][w.c + w.dc * k], 'f' + (i % 6));
+      addClass(listItems[i], 'found');
+    });
+    say('Word search. The theme is ' + ws.theme + '. Swipe across a word, or tap its first and last letters.');
 
     function clearSel() { if (sel) { removeClass(cells[sel.r][sel.c], 'sel'); sel = null; } }
     function clearHint() {
@@ -359,21 +476,94 @@
     }
     function endOf(w) { return { r: w.r + w.dr * (w.word.length - 1), c: w.c + w.dc * (w.word.length - 1) }; }
 
-    function tap(r, c2) {
-      if (!sel) { sel = { r: r, c: c2 }; addClass(cells[r][c2], 'sel'); return; }
-      if (sel.r === r && sel.c === c2) { clearSel(); return; }
+    // index of the unfound word running between two cells (either direction), or -1
+    function wordBetween(a, b) {
       for (var i = 0; i < ws.words.length; i++) {
         var w = ws.words[i];
         if (w.found) continue;
         var e = endOf(w);
-        var fwd = sel.r === w.r && sel.c === w.c && r === e.r && c2 === e.c;
-        var back = sel.r === e.r && sel.c === e.c && r === w.r && c2 === w.c;
-        if (fwd || back) { found(w, i); return; }
+        if ((a.r === w.r && a.c === w.c && b.r === e.r && b.c === e.c) ||
+            (a.r === e.r && a.c === e.c && b.r === w.r && b.c === w.c)) return i;
       }
+      return -1;
+    }
+
+    function tap(r, c2) {
+      if (!sel) { sel = { r: r, c: c2 }; addClass(cells[r][c2], 'sel'); return; }
+      if (sel.r === r && sel.c === c2) { clearSel(); return; }
+      var hit = wordBetween(sel, { r: r, c: c2 });
+      if (hit > -1) { found(ws.words[hit], hit); return; }
       // Not a word: quietly move the selection to the new letter (no error shown)
       clearSel();
       sel = { r: r, c: c2 }; addClass(cells[r][c2], 'sel');
     }
+
+    /* ---- Swiping: drag a finger from the first letter to the last ----
+     * Letters light up along the line as the finger moves. A straight line
+     * (across, down or diagonal) is needed; anything else just lights the start. */
+    var drag = null, dragCells = [], justDragged = false;
+    function cellAt(x, y) {
+      var t = document.elementFromPoint(x, y);
+      if (!t || !hasClass(t, 'ws-cell')) return null;
+      return { r: +t.getAttribute('data-r'), c: +t.getAttribute('data-c') };
+    }
+    function paintDrag(to) {
+      for (var i = 0; i < dragCells.length; i++) removeClass(dragCells[i], 'drag');
+      dragCells = [];
+      var dr = to.r - drag.r, dc = to.c - drag.c;
+      var straight = dr === 0 || dc === 0 || Math.abs(dr) === Math.abs(dc);
+      var n = straight ? Math.max(Math.abs(dr), Math.abs(dc)) : 0;
+      var sr = n ? dr / n : 0, sc = n ? dc / n : 0;
+      for (var k = 0; k <= n; k++) {
+        var cellEl = cells[drag.r + sr * k][drag.c + sc * k];
+        addClass(cellEl, 'drag'); dragCells.push(cellEl);
+      }
+    }
+    // Follow just the finger that started the swipe, so a thumb resting
+    // elsewhere on the screen doesn't interfere.
+    function point(e, id) {
+      if (!e.changedTouches) return { x: e.clientX, y: e.clientY, id: 'mouse' };
+      for (var i = 0; i < e.changedTouches.length; i++) {
+        var t = e.changedTouches[i];
+        if (id === undefined || t.identifier === id) return { x: t.clientX, y: t.clientY, id: t.identifier };
+      }
+      return null;
+    }
+    function dragStart(e) {
+      if (drag) return;
+      var p = point(e), at = p && cellAt(p.x, p.y);
+      if (!at) return;
+      drag = at; drag.id = p.id; drag.last = at; drag.moved = false;
+      paintDrag(at);
+    }
+    function dragMove(e) {
+      if (!drag) return;
+      var p = point(e, drag.id), at = p && cellAt(p.x, p.y);
+      if (!at || (at.r === drag.last.r && at.c === drag.last.c)) return;
+      drag.last = at; drag.moved = true;
+      paintDrag(at);
+    }
+    function dragEnd(e) {
+      if (!drag) return;
+      if (e && e.changedTouches && !point(e, drag.id)) return; // a different finger lifted
+      var start = drag, end = drag.last, moved = drag.moved;
+      drag = null;
+      for (var i = 0; i < dragCells.length; i++) removeClass(dragCells[i], 'drag');
+      dragCells = [];
+      if (!moved) return; // a plain tap: the click handler deals with it
+      justDragged = true;
+      setTimeout(function () { justDragged = false; }, 400);
+      var hit = wordBetween(start, end);
+      if (hit > -1) found(ws.words[hit], hit);
+      // not a word: nothing happens, no error shown
+    }
+    gridEl.addEventListener('touchstart', dragStart);
+    gridEl.addEventListener('touchmove', dragMove);
+    gridEl.addEventListener('touchend', dragEnd);
+    gridEl.addEventListener('touchcancel', dragEnd);
+    gridEl.addEventListener('mousedown', dragStart);
+    gridEl.addEventListener('mousemove', dragMove);
+    document.addEventListener('mouseup', dragEnd);
 
     function found(w, i) {
       clearSel(); clearHint();
@@ -383,7 +573,9 @@
       addClass(listItems[i], 'found');
       chime();
       logResult('words', true);
+      saveState();
       if (foundCount === ws.words.length) {
+        store.remove('ws_state');
         var next = hints === 0 ? level + 1 : (hints > ws.words.length ? level - 1 : level);
         setLevel('words', next, WS_MAX);
         later(function () { doneScreen(c, 'All found!', 'You found every word. ' + praise(), wordSearch); }, 1500);
@@ -396,7 +588,7 @@
     }
 
     function hint() {
-      hints++;
+      hints++; saveState();
       if (!hintWord || hintWord.found) {
         hintWord = null;
         for (var i = 0; i < ws.words.length; i++) if (!ws.words[i].found) { hintWord = ws.words[i]; break; }
@@ -450,11 +642,15 @@
             var msg = missed ? "That's it!" : praise();
             after.appendChild(el('div', { 'class': 'praise', text: msg }));
             if (it.after) after.appendChild(el('div', { 'class': 'extra', text: it.after }));
-            var last = idx === items.length - 1;
-            after.appendChild(el('button', {
-              'class': 'btn primary', onclick: function () { if (last) finish(); else { idx++; show(); } }
-            }, last ? 'Finish' : 'Next \u203A'));
-            say(msg + ' ' + (it.sayAfter || ''));
+            var spoken = msg + ' ' + (it.sayAfter || '');
+            if (idx === items.length - 1) {
+              // end of the set: wait for her to tap Finish
+              after.appendChild(el('button', { 'class': 'btn primary', onclick: finish }, 'Finish'));
+            } else {
+              // move on by itself after a pause
+              later(function () { idx++; show(); }, pauseFor(spoken));
+            }
+            say(spoken);
           } else {
             missed = true;
             b.disabled = true; addClass(b, 'faded');
@@ -588,6 +784,7 @@
   function money(p) {
     if (p < 100) return p + 'p';
     var pounds = Math.floor(p / 100), pence = p % 100;
+    if (!pence) return '\u00A3' + pounds;
     return '\u00A3' + pounds + '.' + (pence < 10 ? '0' : '') + pence;
   }
   function spokenMoney(p) {
@@ -611,34 +808,47 @@
   }
   var NOTES = [[100, 'a pound coin'], [200, 'a two pound coin'], [500, 'a five pound note'], [1000, 'a ten pound note'], [2000, 'a twenty pound note']];
 
+  /* Levels (it starts at 1 and adapts quietly):
+   *  1  one item, change from a coin or note, prices in 10p steps, 2 answers to pick from
+   *  2  as level 1, or two items added together, 3 answers
+   *  3  5p steps, up to three items, 4 answers
+   * The screen reads top to bottom in the order you'd think it through:
+   * what you have, what you buy, then the question. */
   function makeMarketQuestion(level) {
-    var step = level === 1 ? 10 : 5;
-    var nWrong = level === 1 ? 2 : 3;
-    var type = level === 1 ? pick(['total', 'change']) : pick(['total', 'change', 'total3', 'change2']);
+    var step = level === 3 ? 5 : 10;
+    var nWrong = level === 1 ? 1 : (level === 2 ? 2 : 3);
+    var type = level === 1 ? 'change' : (level === 2 ? pick(['change', 'change', 'total']) : pick(['change', 'total', 'total3', 'change2']));
     var items = shuffle(STALL.slice()).slice(0, type === 'total3' ? 3 : (type === 'total' || type === 'change2' ? 2 : 1));
     var prices = items.map(function (it) { return price(it, step); });
     var sum = prices.reduce(function (a, b) { return a + b; }, 0);
-    var ans, text, speak, note;
+    var ans, question, speak, note = null;
     var lines = items.map(function (it, i) { return [it[0].charAt(0).toUpperCase() + it[0].slice(1), money(prices[i])]; });
+    var buying = items.map(function (it, i) { return it[0] + '. It costs ' + spokenMoney(prices[i]); }).join('. And ');
     if (type === 'total' || type === 'total3') {
       ans = sum;
-      text = 'How much altogether?';
-      speak = 'You buy ' + items.map(function (it, i) { return it[0] + ' for ' + spokenMoney(prices[i]); }).join(', and ') + '. How much is that altogether?';
+      question = 'How much is that altogether?';
+      speak = 'You buy ' + buying + '. How much is that altogether?';
     } else {
       for (var n = 0; n < NOTES.length; n++) if (NOTES[n][0] > sum) { note = NOTES[n]; break; }
       ans = note[0] - sum;
-      text = 'You pay with ' + note[1] + '. How much change?';
-      speak = 'You buy ' + items.map(function (it, i) { return it[0] + ' for ' + spokenMoney(prices[i]); }).join(', and ') + '. You pay with ' + note[1] + '. How much change do you get?';
+      question = 'How much change do you get back?';
+      speak = 'You have ' + note[1] + '. You buy ' + buying + '. How much change do you get back?';
     }
     var opts = [ans].concat(distractors(ans, nWrong, step)).map(money);
     return {
       category: 'At the market',
       smaller: true,
       render: function (box) {
+        if (note) {
+          box.appendChild(el('div', { 'class': 'mk-step' }, [
+            el('span', { 'class': 'mk-label', text: 'You have' }),
+            el('span', { 'class': 'cash ' + (note[0] >= 500 ? 'note' : 'coin'), text: money(note[0]) })
+          ]));
+        }
         var r = el('div', { 'class': 'receipt' });
         lines.forEach(function (l) { r.appendChild(el('div', { 'class': 'line' }, [el('span', { text: l[0] }), el('span', { text: l[1] })])); });
-        box.appendChild(el('div', { 'class': 'row' }, r));
-        box.appendChild(el('div', { text: text }));
+        box.appendChild(el('div', { 'class': 'mk-step' }, [el('span', { 'class': 'mk-label', text: 'You buy' }), r]));
+        box.appendChild(el('div', { 'class': 'mk-question', text: question }));
       },
       options: opts,
       answer: money(ans),
@@ -687,9 +897,13 @@
   function numberSquare() {
     var level = getLevel('square', 1, SQ_MAX);
     var blanksByLevel = [0, 4, 6, 8, 10];
-    var sol = makeSquare();
-    var blanks = shuffle([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]).slice(0, blanksByLevel[level]);
-    var state = [], cells = [], selected = null, mistakes = 0, hints = 0, wrongHere = 0;
+    // carry on with an unfinished puzzle if there is one
+    var saved = store.get('sq_state', null);
+    var sol = saved ? saved.sol : makeSquare();
+    var blanks = saved ? saved.blanks : shuffle([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]).slice(0, blanksByLevel[level]);
+    if (saved) level = saved.level || level;
+    var state = [], cells = [], selected = null, mistakes = saved ? saved.mistakes || 0 : 0, hints = saved ? saved.hints || 0 : 0, wrongHere = 0;
+    function saveState() { store.set('sq_state', { sol: sol, blanks: blanks, state: state, mistakes: mistakes, hints: hints, level: level }); }
     var c = screen('Number Square');
     c.appendChild(el('div', { 'class': 'instruction', text: 'Every row, column and box needs 1, 2, 3 and 4.' }));
 
@@ -700,9 +914,10 @@
       state.push([]); cells.push([]);
       for (var col = 0; col < 4; col++) {
         var blank = blanks.indexOf(r * 4 + col) > -1;
-        state[r].push(blank ? 0 : sol[r][col]);
-        var cls = 'sq-cell ' + (blank ? 'empty' : 'given') + (col === 1 ? ' bR' : '') + (r === 1 ? ' bB' : '');
-        var cell = el('div', { 'class': cls, text: blank ? '' : String(sol[r][col]) });
+        var have = blank ? (saved && saved.state ? saved.state[r][col] : 0) : sol[r][col];
+        state[r].push(have);
+        var cls = 'sq-cell ' + (blank ? (have ? 'filled' : 'empty') : 'given') + (col === 1 ? ' bR' : '') + (r === 1 ? ' bB' : '');
+        var cell = el('div', { 'class': cls, text: have ? String(have) : '' });
         (function (rr, cc) { cell.addEventListener('click', function () { if (state[rr][cc] === 0) select(rr, cc); }); })(r, col);
         cells[r].push(cell);
         row.appendChild(cell);
@@ -724,6 +939,7 @@
     ]);
     wrap.appendChild(sq); wrap.appendChild(side);
     c.appendChild(wrap);
+    saveState();
 
     function layout() {
       var portrait = isPortrait();
@@ -759,7 +975,9 @@
         logResult('square', wrongHere === 0);
         chime();
         selected = null;
+        saveState();
         if (isComplete()) {
+          store.remove('sq_state');
           var next = (mistakes === 0 && hints === 0) ? level + 1 : (mistakes > 4 ? level - 1 : level);
           setLevel('square', next, SQ_MAX);
           flash(praise());
@@ -768,7 +986,7 @@
           selectNext();
         }
       } else {
-        mistakes++; wrongHere++;
+        mistakes++; wrongHere++; saveState();
         cell.textContent = String(n); addClass(cell, 'wrong');
         later(function () { if (state[r][c2] === 0) { cell.textContent = ''; removeClass(cell, 'wrong'); } }, 900);
         if (wrongHere >= 2) { nudgeAnswer(); say('Try the glowing number.'); }
@@ -854,8 +1072,11 @@
       c.appendChild(wrap);
       return side;
     }
-    function nextButton(side) {
-      side.appendChild(el('button', { 'class': 'btn primary', onclick: card }, queue.length ? 'Next \u203A' : 'Finish'));
+    // After each card: move on by itself after a pause, except at the end of
+    // the set, where a Finish button waits for her.
+    function moveOn(box, spoken, extra) {
+      if (queue.length && shown < 10) later(card, pauseFor(spoken) + (extra || 0));
+      else box.appendChild(el('button', { 'class': 'btn primary', onclick: card }, 'Finish'));
     }
 
     function card() {
@@ -874,14 +1095,11 @@
         side.appendChild(el('div', { 'class': 'rel', text: 'This is' }));
         side.appendChild(el('div', { 'class': 'who', text: p.name }));
         if (p.rel) side.appendChild(el('div', { 'class': 'rel', text: p.rel }));
-        side.appendChild(el('button', {
-          'class': 'btn primary', onclick: function () {
-            if ((p.box || 0) === 0) update(p, 1);
-            if (people.length >= 2) requeue(p.id, 'choose2');
-            card();
-          }
-        }, 'Hello, ' + p.name + ' \u203A'));
-        say('This is ' + describe(p) + '.');
+        var intro = 'This is ' + describe(p) + '.';
+        if ((p.box || 0) === 0) update(p, 1);
+        if (people.length >= 2) requeue(p.id, 'choose2');
+        moveOn(side, intro, 2000); // a little longer to take the face in
+        say(intro);
         return;
       }
 
@@ -928,8 +1146,9 @@
             var msg = missed ? "That's it!" : praise();
             after.appendChild(el('div', { 'class': 'praise', text: msg }));
             if (p.rel) after.appendChild(el('div', { 'class': 'extra', text: describe(p) }));
-            nextButton(after);
-            say(msg + ' That is ' + describe(p) + '.');
+            var spoken = msg + ' That is ' + describe(p) + '.';
+            moveOn(after, spoken);
+            say(spoken);
           } else {
             missed = true; b.disabled = true; addClass(b, 'faded');
             btns.forEach(function (x) { if (x.textContent === p.name) addClass(x, 'nudge'); });
@@ -999,7 +1218,45 @@
       paint();
       return b;
     }
-    c.appendChild(el('div', {}, [toggle('voice', 'Read aloud'), toggle('sound', 'Chimes')]));
+    c.appendChild(el('div', {}, [toggle('voice', 'Read aloud'), toggle('sound', 'Chimes'), toggle('fullscreen', 'Full screen')]));
+
+    // --- Voice speed and choice ---
+    c.appendChild(el('label', { text: 'Speaking speed:' }));
+    var speeds = [[0.7, 'Slow'], [0.85, 'Gentle'], [1, 'Normal']], speedBtns = [];
+    var speedRow = el('div');
+    speeds.forEach(function (sp) {
+      var b = el('button', {
+        'class': 'btn small', onclick: function () {
+          s.rate = sp[0]; store.set('settings', s); paintSpeeds(); say('This is how I will sound.');
+        }
+      }, sp[1]);
+      speedBtns.push(b); speedRow.appendChild(b);
+    });
+    function paintSpeeds() {
+      speedBtns.forEach(function (b, i) { b.className = 'btn small' + (speeds[i][0] === s.rate ? ' primary' : ''); });
+    }
+    paintSpeeds();
+    c.appendChild(speedRow);
+    var voiceBox = el('div');
+    c.appendChild(voiceBox);
+    function renderVoices() {
+      voiceBox.innerHTML = '';
+      var vs = englishVoices();
+      if (vs.length < 2) {
+        voiceBox.appendChild(el('p', { text: 'This tablet offers one English voice. To try another, look in the tablet\'s Settings, then Language and input, then Text-to-speech, and pick a different engine there (for example Samsung or Google).' }));
+        return;
+      }
+      voiceBox.appendChild(el('label', { text: 'Voice (tap to hear it):' }));
+      vs.forEach(function (v) {
+        voiceBox.appendChild(el('button', {
+          'class': 'btn small' + (gbVoice && gbVoice.name === v.name ? ' primary' : ''),
+          onclick: function () { s.voiceName = v.name; store.set('settings', s); pickVoice(); renderVoices(); say('Hello. This is how I will sound.'); }
+        }, v.name + ' (' + v.lang + ')'));
+      });
+    }
+    renderVoices();
+    // some tablets only list their voices a moment after the page opens
+    later(renderVoices, 1200);
 
     // --- People ---
     c.appendChild(el('h2', { text: "Family photos (Who's This?)" }));
@@ -1098,14 +1355,16 @@
       el('li', { text: 'Play together at first. Chat about the photos and sayings: the conversation matters as much as the game.' }),
       el('li', { text: 'Keep sessions short (10 to 20 minutes) and stop on a success.' }),
       el('li', { text: 'Difficulty changes by itself. If she seems frustrated, use Reset difficulty.' }),
-      el('li', { text: 'In Chrome, use the menu and choose "Add to Home screen" so the games open like an app, without the browser bar.' })
+      el('li', { text: 'Leave Pastimes open as the only Chrome tab. Tapping the Chrome icon will then open straight into the games.' })
     ]));
   }
 
   /* =====================================================================
    * Start
    * ===================================================================== */
-  go(home);
+  GAMES[0].screen = wordSearch; GAMES[1].screen = sayings; GAMES[2].screen = numberSquare;
+  GAMES[3].screen = market; GAMES[4].screen = faces;
+  go(resumeScreen());
   if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
     try { navigator.serviceWorker.register('sw.js'); } catch (e) {}
   }
