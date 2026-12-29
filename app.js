@@ -34,6 +34,7 @@
     if (s.fullscreen === undefined) s.fullscreen = true;
     if (!s.rate) s.rate = 0.85;
     if (!s.voiceName) s.voiceName = '';
+    if (!s.boost) s.boost = 1; // music loudness: 1 = as recorded
     return s;
   }
 
@@ -119,11 +120,37 @@
     pickVoice();
     try { window.speechSynthesis.onvoiceschanged = pickVoice; } catch (e) {}
   }
+  /* ---- Making text easier for old voices to read ----
+   * 1. The helper's pronunciation list ("Bocelli" -> "Bo-chelly") is applied first.
+   * 2. Curly quotes become plain ones, & becomes "and".
+   * 3. Possessives lose their apostrophe: "John's" -> "Johns", "the Smiths'" -> "the Smiths".
+   *    They sound identical, but old voices sometimes say "John apostrophe s".
+   *    Real contractions such as "that's" and "it's" are left alone. */
+  var CONTRACTED = ['it', 'that', 'what', 'who', 'here', 'there', 'let', 'he', 'she', 'where', 'how', 'when', 'why', 'one'];
+  var DEFAULT_SAY_AS = [['Bocelli', 'Bo-chelly'], ['partir\u00F2', 'par-tee-roh'], ['Con te', 'Con tay']];
+  function sayAsList() { return store.get('say_as', null) || DEFAULT_SAY_AS.slice(); }
+  function escapeRe(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+  var LETTER = 'A-Za-z\u00C0-\u017F';
+  function speakable(text) {
+    var t = String(text).replace(/[\u2018\u2019\u02BC`\u00B4]/g, "'").replace(/[\u201C\u201D]/g, '"').replace(/&/g, ' and ');
+    var list = sayAsList();
+    for (var i = 0; i < list.length; i++) {
+      var from = list[i][0], to = list[i][1];
+      if (!from || !to) continue;
+      from = from.replace(/[\u2018\u2019]/g, "'");
+      t = t.replace(new RegExp('(^|[^' + LETTER + '])' + escapeRe(from) + '(?=$|[^' + LETTER + '])', 'gi'), function (m, pre) { return pre + to; });
+    }
+    t = t.replace(/([A-Za-z]+)'s\b/g, function (m, w) { return CONTRACTED.indexOf(w.toLowerCase()) > -1 ? m : w + 's'; });
+    t = t.replace(/([A-Za-z]+s)'(?=[\s.,!?;:]|$)/g, '$1');
+    t = t.replace(/_{2,}/g, ' ... ');
+    return t;
+  }
+
   function say(text) {
     if (!text || !settings().voice || !window.speechSynthesis || !window.SpeechSynthesisUtterance) return;
     try {
       window.speechSynthesis.cancel();
-      var u = new window.SpeechSynthesisUtterance(text);
+      var u = new window.SpeechSynthesisUtterance(speakable(text));
       u.lang = 'en-GB';
       if (gbVoice) u.voice = gbVoice;
       u.rate = settings().rate;
@@ -141,12 +168,16 @@
   function hush() { try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch (e) {} }
 
   var actx = null;
+  function getActx() {
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!actx && AC) { try { actx = new AC(); } catch (e) {} }
+    if (actx && actx.state === 'suspended' && actx.resume) { try { actx.resume(); } catch (e) {} }
+    return actx;
+  }
   function chime() {
     if (!settings().sound) return;
     try {
-      var AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return;
-      if (!actx) actx = new AC();
+      if (!getActx()) return;
       var t = actx.currentTime, notes = [523.25, 659.25, 783.99];
       for (var i = 0; i < notes.length; i++) {
         var o = actx.createOscillator(), g = actx.createGain(), s = t + i * 0.12;
@@ -175,8 +206,9 @@
    * ===================================================================== */
   var onResize = null;
   function go(screenFn, arg) {
-    hush(); clearTimers(); onResize = null;
+    hush(); clearTimers(); stopMusic(); onResize = null;
     APP.innerHTML = '';
+    applyTheme(screenFn);
     screenFn(arg);
     APP.scrollTop = 0;
     window.scrollTo(0, 0);
@@ -189,14 +221,14 @@
   // If the page is reloaded by accident, reopen the game that was being played
   // (word search and number square also keep their puzzle; see saveState).
   function screenId(fn) {
-    for (var i = 0; i < GAMES.length; i++) if (GAMES[i].screen === fn) return GAMES[i].id;
+    for (var i = 0; i < ALL_GAMES.length; i++) if (ALL_GAMES[i].screen === fn) return ALL_GAMES[i].id;
     return 'home';
   }
   function rememberScreen(fn) { store.set('last_screen', { id: screenId(fn), t: Date.now() }); }
   function resumeScreen() {
     var last = store.get('last_screen', null);
     if (last && Date.now() - last.t < 60 * 60e3) {
-      for (var i = 0; i < GAMES.length; i++) if (GAMES[i].id === last.id) return GAMES[i].screen;
+      for (var i = 0; i < ALL_GAMES.length; i++) if (ALL_GAMES[i].id === last.id) return ALL_GAMES[i].screen;
     }
     return home;
   }
@@ -270,7 +302,7 @@
     if (!f) return;
     try { var p = f.call(d); if (p && p.then) p.then(null, function () {}); } catch (e) {}
   }
-  document.addEventListener('click', function () { if (settings().fullscreen) enterFullscreen(); }, true);
+  document.addEventListener('click', function () { unlockPlayer(); if (settings().fullscreen) enterFullscreen(); }, true);
   function goHome() {
     if (history.state && history.state.inner) history.back();
     else go(home);
@@ -310,15 +342,86 @@
    * ===================================================================== */
   var DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-  var PERSON_SVG = '<svg viewBox="0 0 52 52"><circle cx="26" cy="18" r="11" fill="#fff"/><path d="M6 50c0-12 9-19 20-19s20 7 20 19z" fill="#fff"/></svg>';
+  var NOTE_SVG = '<svg viewBox="0 0 52 52"><path d="M20 8l24-5v30a7 7 0 1 1-4-6.3V12l-16 3.4V38a7 7 0 1 1-4-6.3z" fill="#fff"/></svg>';
 
+  /* Tile icons: simple line drawings that take the colour of their tile. */
+  function icon(inner) {
+    return '<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">' + inner + '</svg>';
+  }
+  var ICONS = {
+    words: icon('<circle cx="20" cy="20" r="13"/><path d="M30 30l12 12"/><text x="20" y="26" font-size="16" font-weight="bold" text-anchor="middle" fill="currentColor" stroke="none" font-family="Arial">A</text>'),
+    sayings: icon('<path d="M9 9h30a4 4 0 0 1 4 4v15a4 4 0 0 1-4 4H23l-9 8v-8H9a4 4 0 0 1-4-4V13a4 4 0 0 1 4-4z"/><path d="M15 20.5h.1M24 20.5h.1M33 20.5h.1" stroke-width="5"/>'),
+    square: icon('<rect x="6" y="6" width="36" height="36" rx="4"/><path d="M24 6v36M6 24h36"/><text x="15" y="20" font-size="11" font-weight="bold" text-anchor="middle" fill="currentColor" stroke="none" font-family="Arial">1</text><text x="33" y="38" font-size="11" font-weight="bold" text-anchor="middle" fill="currentColor" stroke="none" font-family="Arial">4</text>'),
+    market: icon('<path d="M5 20h38l-5 21H10z"/><path d="M15 20l8-12M33 20l-8-12M18 27v8M24 27v8M30 27v8"/>'),
+    faces: icon('<circle cx="24" cy="16" r="9"/><path d="M7 43c0-10 8-15 17-15s17 5 17 15"/>'),
+    bingo: icon('<circle cx="24" cy="24" r="19"/><circle cx="24" cy="24" r="11" stroke-width="2.5"/><text x="24" y="29" font-size="13" font-weight="bold" text-anchor="middle" fill="currentColor" stroke="none" font-family="Arial">88</text>'),
+    pictures: icon('<rect x="5" y="8" width="38" height="32" rx="4"/><circle cx="16" cy="18" r="3.5"/><path d="M6 36l12-11 8 7 7-9 10 10"/>'),
+    jigsaw: icon('<path d="M6 8h15v9a6 6 0 1 0 0 12v11H6z"/><path d="M31 8h11v32H31V29a6 6 0 1 0 0-12z"/>'),
+    oddone: icon('<rect x="5" y="5" width="16" height="16" rx="3"/><rect x="27" y="5" width="16" height="16" rx="3"/><rect x="5" y="27" width="16" height="16" rx="3"/><circle cx="35" cy="35" r="8.5" fill="currentColor"/>'),
+    sortit: icon('<path d="M4 26h17v15H4zM27 26h17v15H27z"/><path d="M24 5v7M24 12l-10 8M24 12l10 8"/>'),
+    remember: icon('<circle cx="24" cy="24" r="19"/><path d="M24 12v12l8 6"/>'),
+    music: icon('<path d="M18 37V11l23-5v26"/><circle cx="13" cy="37" r="5" fill="currentColor"/><circle cx="36" cy="32" r="5" fill="currentColor"/>')
+  };
+
+  // Each game has a strong colour (icons, text, buttons) and a soft one (backgrounds).
   var GAMES = [
-    { id: 'words', name: 'Word Search', color: '#2E6E8E', icon: 'ABC', fn: function () { go(wordSearch); } },
-    { id: 'sayings', name: 'Finish the Saying', color: '#7A4E8C', icon: '\u201C \u201D', fn: function () { go(sayings); } },
-    { id: 'square', name: 'Number Square', color: '#B5651D', icon: '1 2 3', fn: function () { go(numberSquare); } },
-    { id: 'market', name: 'Market Sums', color: '#3C7A45', icon: '\u00A3', fn: function () { go(market); } },
-    { id: 'faces', name: "Who's This?", color: '#A23E48', svg: PERSON_SVG, fn: function () { go(faces); } }
+    { id: 'words', name: 'Word Search', color: '#2E6E8E', soft: '#DCEBF2', fn: function () { go(wordSearch); } },
+    { id: 'sayings', name: 'Finish the Saying', color: '#7A4E8C', soft: '#EADFF0', fn: function () { go(sayings); } },
+    { id: 'square', name: 'Number Square', color: '#9A5318', soft: '#F6E3D0', fn: function () { go(numberSquare); } },
+    { id: 'market', name: 'Market Sums', color: '#3C7A45', soft: '#DDEEDD', fn: function () { go(market); } },
+    { id: 'faces', name: "Who's This?", color: '#A23E48', soft: '#F4DADD', fn: function () { go(faces); } },
+    { id: 'bingo', name: 'Bingo', color: '#9C4A74', soft: '#F3DDE8', fn: function () { go(bingo); } },
+    { id: 'music', name: 'Finish the Song', color: '#3E5C9A', soft: '#DDE3F3', fn: function () { go(music); } }
   ];
+  GAMES.push({ id: 'pictures', name: 'Picture Games', color: '#17696B', soft: '#D5ECEA', fn: function () { go(pictureMenu); } });
+  // these live one step in, behind the Picture Games tile
+  var PICTURE_GAMES = [
+    { id: 'jigsaw', name: 'Missing Piece', color: '#17696B', soft: '#D5ECEA', fn: function () { go(jigsaw); } },
+    { id: 'oddone', name: 'Odd One Out', color: '#7A4E8C', soft: '#EADFF0', fn: function () { go(oddOneOut); } },
+    { id: 'sortit', name: 'Sort It Out', color: '#9A5318', soft: '#F6E3D0', fn: function () { go(sortItOut); } },
+    { id: 'remember', name: 'Remember When?', color: '#A23E48', soft: '#F4DADD', fn: function () { go(rememberWhen); } }
+  ];
+  var ALL_GAMES = GAMES.concat(PICTURE_GAMES);
+  var DEFAULT_THEME = { color: '#1E6B6B', soft: '#DCEDEA' };
+
+  /* Colour the screen to match the game being played. Written as a small style
+   * sheet (rather than CSS variables) so it works on very old browsers. */
+  function applyTheme(screenFn) {
+    var t = DEFAULT_THEME;
+    for (var i = 0; i < ALL_GAMES.length; i++) if (ALL_GAMES[i].screen === screenFn) t = ALL_GAMES[i];
+    var css =
+      '.topbar{background:' + t.soft + ';color:' + t.color + '}' +
+      '.topbar .title{color:' + t.color + '}' +
+      '.topbar .btn{background:#fff;border-color:' + t.color + ';color:' + t.color + '}' +
+      '.btn{border-color:' + t.color + ';color:' + t.color + '}' +
+      '.btn:active{background:' + t.soft + '}' +
+      '.btn.primary{background:' + t.color + ';color:#fff}' +
+      '.category,.ws-theme,.who,.done-msg,.mk-question{color:' + t.color + '}' +
+      '.ws-grid,.sq,.bingo-card{border-color:' + t.color + '}' +
+      '.blank{border-color:' + t.color + ';color:' + t.color + '}' +
+      '.music-note{background:' + t.color + '}';
+    var tag = document.getElementById('pt-theme');
+    if (!tag) { tag = el('style', { id: 'pt-theme' }); document.getElementsByTagName('head')[0].appendChild(tag); }
+    tag.textContent = css;
+  }
+
+  // A family photo for today: a different person each day, from Who's This? photos.
+  function photoOfTheDay() {
+    var people = getPeople();
+    if (!people.length) return null;
+    var day = Math.floor((Date.now() - new Date().getTimezoneOffset() * 60e3) / 864e5);
+    return people[day % people.length];
+  }
+
+  function gameTiles(games) {
+    var tiles = el('div', { 'class': 'tiles' });
+    games.forEach(function (g) {
+      tiles.appendChild(el('button', {
+        'class': 'tile', style: 'background:' + g.soft + ';color:' + g.color, onclick: g.fn
+      }, [el('span', { 'class': 'tile-icon', html: ICONS[g.id] }), el('span', { 'class': 'tile-name', text: g.name })]));
+    });
+    return tiles;
+  }
 
   function home() {
     var s = settings(), now = new Date(), h = now.getHours();
@@ -326,18 +429,22 @@
     if (s.name) greet += ', ' + s.name;
     var dateText = ordinal(now.getDate()) + ' ' + MONTHS[now.getMonth()] + ' ' + now.getFullYear();
 
-    APP.appendChild(el('div', { 'class': 'home-head' }, [
-      el('div', { 'class': 'greet', text: greet }),
+    var head = el('div', { 'class': 'home-head' });
+    var p = photoOfTheDay();
+    if (p) {
+      // tap the photo to hear who it is
+      head.appendChild(el('button', {
+        'class': 'today-photo', onclick: function () { say('This is ' + describe(p) + '.'); }
+      }, [el('img', { src: photoOf(p.id), alt: '' }), el('span', { 'class': 'today-name', text: p.name })]));
+    }
+    head.appendChild(el('div', { 'class': 'home-words' }, [
       el('div', { 'class': 'day', text: DAYS[now.getDay()] }),
-      el('div', { 'class': 'date', text: dateText })
+      el('div', { 'class': 'date', text: dateText }),
+      el('div', { 'class': 'greet', text: greet })
     ]));
+    APP.appendChild(head);
 
-    var tiles = el('div', { 'class': 'tiles' });
-    GAMES.forEach(function (g) {
-      var icon = g.svg ? el('span', { html: g.svg }) : el('div', { 'class': 'icon', text: g.icon });
-      tiles.appendChild(el('button', { 'class': 'tile', style: 'background:' + g.color, onclick: g.fn }, [icon, g.name]));
-    });
-    APP.appendChild(tiles);
+    APP.appendChild(gameTiles(GAMES));
 
     // Helper settings: press and hold, so a stray tap doesn't open them
     var holdTimer = null;
@@ -1165,6 +1272,772 @@
   }
 
   /* =====================================================================
+   * BINGO – the tablet calls the numbers with the old rhymes; she daubs them.
+   * The caller always waits for her to mark a number that is on her card,
+   * so nothing can be missed. Numbers on her card come up a bit more often
+   * than pure chance, so a game takes a couple of minutes, not twenty.
+   * ===================================================================== */
+  var BINGO_CALLS = {
+    1: "Kelly's eye", 2: 'One little duck', 3: 'Cup of tea', 4: 'Knock at the door', 5: 'Man alive',
+    6: 'Half a dozen', 7: 'Lucky seven', 8: 'Garden gate', 9: "Doctor's orders", 10: 'Cock and hen',
+    11: 'Legs eleven', 12: 'One dozen', 13: 'Unlucky for some', 14: "Valentine's Day", 15: 'Young and keen',
+    16: 'Sweet sixteen', 17: 'Dancing queen', 18: 'Coming of age', 19: 'Goodbye teens', 20: 'One score',
+    21: 'Key of the door', 22: 'Two little ducks', 23: 'Thee and me', 24: 'Two dozen', 25: 'Duck and dive',
+    26: 'Pick and mix', 27: 'Gateway to heaven', 28: 'In a state', 29: 'Rise and shine', 30: 'Dirty Gertie',
+    31: 'Get up and run', 32: 'Buckle my shoe', 33: 'All the threes', 34: 'Ask for more', 35: 'Jump and jive',
+    36: 'Three dozen', 37: 'More than eleven', 38: 'Christmas cake', 39: 'Steps', 40: 'Life begins at forty',
+    41: 'Time for fun', 42: 'Winnie the Pooh', 43: 'Down on your knees', 44: 'Droopy drawers', 45: 'Halfway there',
+    46: 'Up to tricks', 47: 'Four and seven', 48: 'Four dozen', 49: 'Four and nine', 50: 'Half a century',
+    51: 'Tweak of the thumb', 52: 'Danny La Rue', 53: 'Stuck in the tree', 54: 'Clean the floor', 55: 'Snakes alive',
+    56: 'Was she worth it', 57: 'Heinz varieties', 58: 'Make them wait', 59: 'Brighton line', 60: 'Five dozen',
+    61: "Baker's bun", 62: 'Tickety-boo', 63: 'Tickle me', 64: 'Red raw', 65: 'Old age pension',
+    66: 'Clickety click', 67: 'Stairway to heaven', 68: 'Saving grace', 69: 'Either way up', 70: 'Three score and ten',
+    71: 'Bang on the drum', 72: 'Six dozen', 73: 'Queen bee', 74: 'Candy store', 75: 'Strive and strive',
+    76: 'Trombones', 77: 'Sunset strip', 78: "Heaven's gate", 79: 'One more time', 80: 'Eight and blank',
+    81: 'Stop and run', 82: 'Straight on through', 83: 'Time for tea', 84: 'Seven dozen', 85: 'Staying alive',
+    86: 'Between the sticks', 87: 'Torquay in Devon', 88: 'Two fat ladies', 89: 'Nearly there', 90: 'Top of the shop'
+  };
+  var BINGO_LEVELS = [null, { n: 9, cols: 3, max: 30 }, { n: 12, cols: 4, max: 60 }, { n: 15, cols: 5, max: 90 }];
+  var BINGO_MAX = 3;
+
+  function bingo() {
+    var level = getLevel('bingo', 1, BINGO_MAX), L = BINGO_LEVELS[level];
+    var c = screen('Bingo');
+    var all = [], i;
+    for (i = 1; i <= L.max; i++) all.push(i);
+    var cardNums = shuffle(all.slice()).slice(0, L.n).sort(function (a, b) { return a - b; });
+    var called = [], daubed = {}, nudged = {}, btnFor = {};
+    var waiting = null, scheduled = false, paused = false, left = L.n, nudges = 0;
+
+    c.appendChild(el('div', { 'class': 'instruction', text: 'When a number on your card is called, tap it.' }));
+    var card = el('div', { 'class': 'bingo-card' }), row = null;
+    cardNums.forEach(function (n, k) {
+      if (k % L.cols === 0) { row = el('div', { 'class': 'bingo-row' }); card.appendChild(row); }
+      var b = el('button', { 'class': 'bingo-num', text: String(n), onclick: function () { daub(n, b); } });
+      btnFor[n] = b; row.appendChild(b);
+    });
+    var ball = el('div', { 'class': 'bingo-ball' }, '');
+    var callText = el('div', { 'class': 'bingo-call', text: 'Eyes down!' });
+    var recent = el('div', { 'class': 'bingo-recent' });
+    var pauseBtn = el('button', { 'class': 'btn small', onclick: togglePause }, 'Pause');
+    var caller = el('div', { 'class': 'bingo-caller' }, [ball, callText, recent, pauseBtn]);
+    var wrap = el('div', { 'class': 'bingo-wrap' + (isPortrait() ? ' portrait' : '') }, [card, caller]);
+    c.appendChild(wrap);
+    onResize = function () { wrap.className = 'bingo-wrap' + (isPortrait() ? ' portrait' : ''); };
+
+    function draw() {
+      var remaining = all.filter(function (n) { return called.indexOf(n) === -1; });
+      var onCard = remaining.filter(function (n) { return cardNums.indexOf(n) > -1 && !daubed[n]; });
+      return pick(onCard.length && Math.random() < 0.45 ? onCard : remaining);
+    }
+    function schedule(ms) { scheduled = true; later(callNext, ms); }
+    function showRecent() {
+      recent.innerHTML = '';
+      called.slice(-6, -1).reverse().forEach(function (n) { recent.appendChild(el('span', { 'class': 'bingo-old', text: String(n) })); });
+    }
+    function callNext() {
+      scheduled = false;
+      if (paused || left === 0 || waiting !== null) return;
+      var n = draw();
+      called.push(n);
+      ball.textContent = String(n);
+      callText.textContent = BINGO_CALLS[n] || '';
+      showRecent();
+      var words = (BINGO_CALLS[n] ? BINGO_CALLS[n] + '. ' : '') + 'Number ' + n + '.';
+      say(words);
+      if (cardNums.indexOf(n) > -1) {
+        waiting = n; // wait for her to mark it, however long it takes
+        later(function () {
+          if (waiting === n) { nudges++; nudged[n] = 1; addClass(btnFor[n], 'nudge'); say('Number ' + n + ' is on your card.'); }
+        }, pauseFor(words) + 4000);
+      } else {
+        schedule(pauseFor(words) + 1200);
+      }
+    }
+    function daub(n, b) {
+      if (daubed[n]) return;
+      if (called.indexOf(n) === -1) { say('Not yet. ' + n + " hasn't been called."); return; }
+      daubed[n] = 1; left--;
+      addClass(b, 'daubed'); removeClass(b, 'nudge');
+      logResult('bingo', !nudged[n]);
+      chime();
+      if (waiting === n) waiting = null;
+      if (left === 0) {
+        var next = nudges === 0 ? level + 1 : (nudges > L.n / 2 ? level - 1 : level);
+        setLevel('bingo', next, BINGO_MAX);
+        say('House! A full card!');
+        flash('House!');
+        later(function () { doneScreen(c, 'House!', 'A full card. ' + praise(), bingo); }, 2200);
+        return;
+      }
+      flash(praise());
+      if (!scheduled && waiting === null) schedule(2200);
+    }
+    function togglePause() {
+      paused = !paused;
+      pauseBtn.textContent = paused ? 'Carry on' : 'Pause';
+      if (!paused && !scheduled && waiting === null) callNext();
+    }
+    say("Let's play bingo. Eyes down!");
+    schedule(3500);
+  }
+
+  /* =====================================================================
+   * FINISH THE SONG – her own music, added by a helper.
+   * A short clip plays; she picks the song's name. When she gets it, the song
+   * carries on for a sing-along, then fades and the next one starts.
+   * Music is stored on this tablet only (in the browser's own database).
+   * ===================================================================== */
+
+  // --- a small wrapper round IndexedDB, where the music files live ---
+  var musicDb = null;
+  function openMusicDb(cb) {
+    if (musicDb) { cb(musicDb); return; }
+    if (!window.indexedDB) { cb(null); return; }
+    try {
+      var req = window.indexedDB.open('pastimes-music', 1);
+      req.onupgradeneeded = function () { req.result.createObjectStore('songs'); };
+      req.onsuccess = function () { musicDb = req.result; cb(musicDb); };
+      req.onerror = function () { cb(null); };
+    } catch (e) { cb(null); }
+  }
+  function songPut(id, rec, cb) {
+    openMusicDb(function (db) {
+      if (!db) { cb(false); return; }
+      try {
+        var tx = db.transaction('songs', 'readwrite');
+        tx.objectStore('songs').put(rec, id);
+        tx.oncomplete = function () { cb(true); };
+        tx.onerror = tx.onabort = function () { cb(false); };
+      } catch (e) { cb(false); }
+    });
+  }
+  function songGet(id, cb) {
+    openMusicDb(function (db) {
+      if (!db) { cb(null); return; }
+      try {
+        var r = db.transaction('songs', 'readonly').objectStore('songs').get(id);
+        r.onsuccess = function () { cb(r.result || null); };
+        r.onerror = function () { cb(null); };
+      } catch (e) { cb(null); }
+    });
+  }
+  function songDelete(id) {
+    openMusicDb(function (db) { if (db) try { db.transaction('songs', 'readwrite').objectStore('songs')['delete'](id); } catch (e) {} });
+  }
+  function songList() { return store.get('songs', []); }
+
+  // --- one audio player, reused, so old tablets allow it to play ---
+  var player = null, playerUrl = null, clipTimer = null, fadeTimer = null;
+  function getPlayer() {
+    if (!player) { player = document.createElement('audio'); player.preload = 'auto'; }
+    applyBoost();
+    return player;
+  }
+  /* Louder music: the sound is amplified, then a limiter (compressor) holds down
+   * the peaks so it doesn't crackle. Only wired up if a helper chooses it, so
+   * "Normal" always plays in the plain, safest way. */
+  var boostGain = null, boostMeter = null;
+  function applyBoost() {
+    var b = settings().boost;
+    if (boostGain) { boostGain.gain.value = b; getActx(); return; }
+    if (b <= 1) return;
+    var ctx = getActx();
+    if (!ctx || !ctx.createMediaElementSource) return;
+    try {
+      var src = ctx.createMediaElementSource(player), lim = ctx.createDynamicsCompressor();
+      var gain = ctx.createGain ? ctx.createGain() : ctx.createGainNode();
+      gain.gain.value = b;
+      lim.threshold.value = -12; lim.knee.value = 6; lim.ratio.value = 12;
+      boostMeter = ctx.createAnalyser();
+      src.connect(gain); gain.connect(lim); lim.connect(boostMeter); boostMeter.connect(ctx.destination);
+      boostGain = gain;
+    } catch (e) {}
+  }
+  // Forget the player so the next tap builds a fresh one with the new loudness.
+  function resetPlayer() { stopMusic(); player = null; boostGain = null; boostMeter = null; }
+  // Is sound really coming through the booster? (Some old browsers go silent.)
+  function boostHeard() {
+    if (!boostMeter) return false;
+    var d = new Uint8Array(boostMeter.fftSize);
+    boostMeter.getByteTimeDomainData(d);
+    for (var i = 0; i < d.length; i++) if (Math.abs(d[i] - 128) > 1) return true;
+    return false;
+  }
+  function silentWav() {
+    var b = [82, 73, 70, 70, 38, 0, 0, 0, 87, 65, 86, 69, 102, 109, 116, 32, 16, 0, 0, 0, 1, 0, 1, 0, 64, 31, 0, 0, 64, 31, 0, 0, 1, 0, 8, 0, 100, 97, 116, 97, 2, 0, 0, 0, 128, 128];
+    var s = '';
+    for (var i = 0; i < b.length; i++) s += String.fromCharCode(b[i]);
+    return 'data:audio/wav;base64,' + btoa(s);
+  }
+  // Older Android browsers only let sound play after a tap, so the player is
+  // "woken up" with a silent sound on the first tap anywhere.
+  function unlockPlayer() {
+    var p = getPlayer();
+    if (p.unlocked) return;
+    p.unlocked = true;
+    try { p.src = silentWav(); var pr = p.play(); if (pr && pr.then) pr.then(null, function () {}); } catch (e) {}
+  }
+  function stopMusic() {
+    clearTimeout(clipTimer); clearInterval(fadeTimer);
+    if (player) { try { player.pause(); player.volume = 1; } catch (e) {} }
+  }
+  function fadeOut(cb) {
+    clearInterval(fadeTimer);
+    var p = getPlayer();
+    fadeTimer = setInterval(function () {
+      var v = Math.max(0, p.volume - 0.08);
+      try { p.volume = v; } catch (e) {}
+      if (v <= 0) { clearInterval(fadeTimer); try { p.pause(); p.volume = 1; } catch (e) {} if (cb) cb(); }
+    }, 120);
+  }
+  function setVolume(v) { try { getPlayer().volume = v; } catch (e) {} }
+  // Play a song from `from` seconds; stop (with a fade) after `seconds`, if given.
+  function playSong(meta, from, seconds, cb) {
+    songGet(meta.id, function (rec) {
+      if (!rec || !rec.data) { if (cb) cb(false); return; }
+      var p = getPlayer();
+      stopMusic();
+      if (playerUrl) { try { URL.revokeObjectURL(playerUrl); } catch (e) {} }
+      playerUrl = URL.createObjectURL(new Blob([rec.data], { type: rec.type || 'audio/mpeg' }));
+      p.src = playerUrl;
+      p.volume = 1;
+      function start() {
+        try { p.currentTime = from || 0; } catch (e) {}
+        try { var pr = p.play(); if (pr && pr.then) pr.then(null, function () {}); } catch (e) {}
+      }
+      if (p.readyState >= 1) start();
+      else {
+        var onMeta = function () { p.removeEventListener('loadedmetadata', onMeta); start(); };
+        p.addEventListener('loadedmetadata', onMeta);
+      }
+      if (seconds) clipTimer = setTimeout(function () { fadeOut(); }, seconds * 1000);
+      if (cb) cb(true);
+    });
+  }
+  function keepPlaying(seconds, cb) {
+    clearTimeout(clipTimer); clearInterval(fadeTimer);
+    var p = getPlayer();
+    setVolume(1);
+    try { var pr = p.play(); if (pr && pr.then) pr.then(null, function () {}); } catch (e) {}
+    clipTimer = setTimeout(function () { fadeOut(cb); }, seconds * 1000);
+  }
+
+  // Play a file that hasn't been saved yet (to check it in Helper).
+  function previewFile(file, from, seconds) {
+    var p = getPlayer();
+    stopMusic();
+    if (playerUrl) { try { URL.revokeObjectURL(playerUrl); } catch (e) {} }
+    playerUrl = URL.createObjectURL(file);
+    p.src = playerUrl; p.volume = 1;
+    function start() {
+      try { p.currentTime = from || 0; } catch (e) {}
+      try { var pr = p.play(); if (pr && pr.then) pr.then(null, function () {}); } catch (e) {}
+    }
+    if (p.readyState >= 1) start();
+    else { var onMeta = function () { p.removeEventListener('loadedmetadata', onMeta); start(); }; p.addEventListener('loadedmetadata', onMeta); }
+    clipTimer = setTimeout(function () { fadeOut(); }, (seconds || 10) * 1000);
+  }
+
+  /* --- Working out a song's name and singer ---
+   * Most music files carry their own names inside them ("tags"). These are read
+   * first; if a file has none, the name is guessed from the file name. */
+  function strip(s) { return String(s || '').replace(/^\s+|\s+$/g, ''); }
+  // "Fly Me To The Moon (2008 Remastered)" -> "Fly Me To The Moon"
+  function tidyTitle(t) {
+    return strip(String(t || '')
+      .replace(/\s*[\(\[][^\)\]]*(remaster|live|version|edit|mono|stereo|feat|bonus|mix|take|demo)[^\)\]]*[\)\]]/ig, '')
+      .replace(/\s+-\s+(\d{4}\s+)?(remaster|live|mono|stereo|single|radio edit|album version).*$/i, '')
+      .replace(/\s+/g, ' '));
+  }
+  // "03 - Frank Sinatra - Fly Me To The Moon.mp3" -> title and singer
+  function guessFromName(name, singers) {
+    var base = strip(name.replace(/\.[^.]+$/, '').replace(/_+/g, ' ').replace(/^(\d{1,2}[-.])?\d{1,3}\s*[-.)]?\s+/, ''));
+    var parts = base.split(/\s+-\s+/);
+    if (parts.length < 2) return { title: base, singer: '' };
+    var first = strip(parts[0]), rest = strip(parts.slice(1).join(' - '));
+    var lower = function (x) { return x.toLowerCase(); };
+    for (var i = 0; i < singers.length; i++) {
+      if (lower(singers[i]) === lower(rest)) return { title: first, singer: singers[i] };
+      if (lower(singers[i]) === lower(first)) return { title: rest, singer: singers[i] };
+    }
+    return { title: rest, singer: first };   // the usual order is "Singer - Title"
+  }
+  function bytesToStr(b, start, end, enc) {
+    var s = '', i, code, le = true;
+    if (enc === 1 || enc === 2) {              // UTF-16
+      le = enc === 1;
+      if (enc === 1 && b[start] === 0xFE && b[start + 1] === 0xFF) { le = false; start += 2; }
+      else if (enc === 1 && b[start] === 0xFF && b[start + 1] === 0xFE) start += 2;
+      for (i = start; i + 1 < end; i += 2) {
+        code = le ? (b[i] | (b[i + 1] << 8)) : ((b[i] << 8) | b[i + 1]);
+        if (!code) break;
+        s += String.fromCharCode(code);
+      }
+      return s;
+    }
+    for (i = start; i < end && b[i]; i++) s += String.fromCharCode(b[i]);
+    if (enc === 3) { try { s = decodeURIComponent(escape(s)); } catch (e) {} }   // UTF-8
+    return s;
+  }
+  function parseId3v2(b, out) {
+    if (b[0] !== 73 || b[1] !== 68 || b[2] !== 51) return;   // starts with "ID3"
+    var ver = b[3], flags = b[5];
+    var end = Math.min(b.length, 10 + ((b[6] << 21) | (b[7] << 14) | (b[8] << 7) | b[9]));
+    var p = 10;
+    if (flags & 0x40) p += ver === 4 ? ((b[10] << 21) | (b[11] << 14) | (b[12] << 7) | b[13]) : (((b[10] << 24) | (b[11] << 16) | (b[12] << 8) | b[13]) + 4);
+    var idLen = ver === 2 ? 3 : 4, hdr = ver === 2 ? 6 : 10;
+    var want = ver === 2 ? { TT2: 'title', TP1: 'singer', TP2: 'band' } : { TIT2: 'title', TPE1: 'singer', TPE2: 'band' };
+    while (p + hdr < end) {
+      var id = '';
+      for (var i = 0; i < idLen; i++) id += String.fromCharCode(b[p + i]);
+      if (!/^[A-Z0-9]+$/.test(id)) break;
+      var size;
+      if (ver === 2) size = (b[p + 3] << 16) | (b[p + 4] << 8) | b[p + 5];
+      else if (ver === 4) size = (b[p + 4] << 21) | (b[p + 5] << 14) | (b[p + 6] << 7) | b[p + 7];
+      else size = ((b[p + 4] << 24) | (b[p + 5] << 16) | (b[p + 6] << 8) | b[p + 7]) >>> 0;
+      var d = p + hdr;
+      if (size <= 0 || d + size > end) break;
+      if (want[id] && !out[want[id]]) out[want[id]] = strip(bytesToStr(b, d + 1, d + size, b[d]));
+      p = d + size;
+    }
+    if (!out.singer && out.band) out.singer = out.band;
+  }
+  function readTags(file, cb) {
+    var out = {};
+    var slice = file.slice || file.webkitSlice;
+    function read(blob, done) {
+      var fr = new FileReader();
+      fr.onload = function () { done(new Uint8Array(fr.result)); };
+      fr.onerror = function () { done(null); };
+      fr.readAsArrayBuffer(blob);
+    }
+    if (!slice) { cb(out); return; }
+    read(slice.call(file, 0, 256 * 1024), function (b) {
+      try { if (b) parseId3v2(b, out); } catch (e) {}
+      if (out.title) { cb(out); return; }
+      // older files keep a short tag in the last 128 bytes instead
+      read(slice.call(file, Math.max(0, file.size - 128), file.size), function (t) {
+        try {
+          if (t && t.length === 128 && t[0] === 84 && t[1] === 65 && t[2] === 71) {
+            out.title = strip(bytesToStr(t, 3, 33, 0));
+            out.singer = out.singer || strip(bytesToStr(t, 33, 63, 0));
+          }
+        } catch (e) {}
+        cb(out);
+      });
+    });
+  }
+
+  /* Finish the Song. Each song is one of three kinds of round:
+   *   title  - listen, then pick the song's name
+   *   singer - listen, then pick who is singing
+   *   recall - listen, say the name out loud, then see if you were right
+   * Every round ends with a sing-along. Once a session, a song ends with a
+   * question to chat about, with no right answer. */
+  var SONG_CHATS = [
+    'Did you ever dance to this one?',
+    'Who do you think of when you hear this song?',
+    'Where were you when you first heard it, do you think?',
+    'Was this played on the radio at home?',
+    'Is this one for dancing, or for listening?',
+    'Did you ever sing this one at a party?'
+  ];
+  function music() {
+    var list = songList();
+    var c = screen('Finish the Song');
+    if (!list.length) {
+      c.appendChild(el('div', { 'class': 'done-sub', text: 'There is no music yet.' }));
+      c.appendChild(el('div', { 'class': 'instruction', text: 'A helper can add her favourite songs in Helper settings.' }));
+      c.appendChild(el('button', { 'class': 'btn primary', onclick: function () { go(carer); } }, 'Add music'));
+      return;
+    }
+    var level = getLevel('music', 1, 2);
+    var order = shuffle(list.slice()).slice(0, Math.min(5, list.length));
+    var idx = 0, firstTry = 0;
+    var titles = [], singers = [];
+    list.forEach(function (s) {
+      if (titles.indexOf(s.title) === -1) titles.push(s.title);
+      if (s.singer && singers.indexOf(s.singer) === -1) singers.push(s.singer);
+    });
+
+    // choose the kind of round for each song: start easy, always include one "say it"
+    var kinds = order.map(function (s, i) {
+      if (i === 0 || titles.length < 2) return 'title';
+      var r = Math.random();
+      if (r < (level === 1 ? 0.2 : 0.35)) return 'recall';
+      if (s.singer && singers.length > 1 && r < 0.6) return 'singer';
+      return 'title';
+    });
+    if (order.length >= 3 && kinds.indexOf('recall') === -1) kinds[order.length - 1] = 'recall';
+    var chatAt = order.length >= 3 ? 1 + Math.floor(Math.random() * (order.length - 1)) : -1;
+
+    function show() {
+      c.innerHTML = '';
+      var s = order[idx], kind = kinds[idx], missed = false, done = false, keep = false, last = idx === order.length - 1;
+      c.appendChild(el('div', { 'class': 'counter', text: (idx + 1) + ' of ' + order.length }));
+      var note = el('div', { 'class': 'music-note playing', html: NOTE_SVG });
+      c.appendChild(note);
+      var after = el('div', { 'class': 'after' });
+      var byline = s.title + (s.singer ? ', by ' + s.singer : '');
+
+      function nextSong() { stopMusic(); if (last) finish(); else { idx++; show(); } }
+      function nextButton() {
+        return el('button', { 'class': 'btn primary', onclick: nextSong }, last ? 'Finish' : 'Next song');
+      }
+      // after the sing-along: a chat question, the Finish button, or straight on
+      function finishSong() {
+        removeClass(note, 'playing');
+        after.innerHTML = '';
+        if (idx === chatAt) {
+          if (qbox) qbox.style.display = 'none';
+          var q = SONG_CHATS[Math.floor(Math.random() * SONG_CHATS.length)];
+          after.appendChild(el('div', { 'class': 'extra', text: byline }));
+          after.appendChild(el('div', { 'class': 'chat-q', text: q }));
+          after.appendChild(el('div', { 'class': 'extra small', text: "Have a chat, then carry on when you're ready." }));
+          after.appendChild(nextButton());
+          say(q);
+        } else if (last) after.appendChild(nextButton());
+        else later(nextSong, 1500);
+      }
+      // the voice says the name over quiet music, then the music plays on
+      function singAlong(lines, spoken) {
+        after.innerHTML = '';
+        if (again) again.style.display = 'none';
+        lines.forEach(function (x) { after.appendChild(el('div', { 'class': x[0], text: x[1] })); });
+        var more = el('button', { 'class': 'btn small' }, 'Keep it playing');
+        more.addEventListener('click', function () {
+          keep = true;
+          // let the whole song play; the helper or Mum moves on when ready
+          clearTimeout(clipTimer); clearInterval(fadeTimer); setVolume(1);
+          more.parentNode.replaceChild(nextButton(), more);
+        });
+        after.appendChild(el('div', { 'class': 'after-btns' }, more));
+        setVolume(0.2 / settings().boost); // quiet under the voice, however loud the music is set
+        say(spoken);
+        later(function () { if (keep || order[idx] !== s) return; addClass(note, 'playing'); keepPlaying(30, finishSong); }, pauseFor(spoken) - 1000);
+      }
+
+      if (titles.length < 2) {
+        // only one song added: just a sing-along
+        c.appendChild(el('div', { 'class': 'prompt smaller', text: s.title }));
+        if (s.singer) c.appendChild(el('div', { 'class': 'extra', text: s.singer }));
+        c.appendChild(after);
+        say('Sing along! This is ' + byline + '.');
+        later(function () {
+          playSong(s, s.start || 0, 0, function (ok) {
+            if (ok) clipTimer = setTimeout(function () { fadeOut(finishSong); }, 45000);
+            else finishSong();
+          });
+        }, 3500);
+        return;
+      }
+
+      var ask = { title: 'Listen\u2026 what is this song called?', singer: 'Listen\u2026 who is singing?', recall: 'Listen\u2026 can you name this song?' }[kind];
+      var qbox = el('div', { 'class': 'qbox' });
+      c.appendChild(qbox);
+      qbox.appendChild(el('div', { 'class': 'prompt smaller', text: ask }));
+
+      if (kind === 'recall') {
+        var hint = el('div', { 'class': 'instruction', text: 'Say it out loud, then tap the button.' });
+        qbox.appendChild(hint);
+        var reveal = el('div', { 'class': 'reveal' });
+        reveal.appendChild(el('button', {
+          'class': 'btn primary choice song', onclick: function () {
+            reveal.innerHTML = ''; hint.style.display = 'none';
+            reveal.appendChild(el('div', { 'class': 'prompt', text: s.title }));
+            if (s.singer) reveal.appendChild(el('div', { 'class': 'extra', text: s.singer }));
+            var r = el('div', { 'class': 'choices' });
+            function answer(knew) {
+              if (done) return; done = true;
+              if (knew) firstTry++;
+              logResult('music', knew);
+              r.parentNode.removeChild(r);
+              var msg = knew ? praise() : "That's the one.";
+              singAlong([['praise', msg], ['extra', 'Sing along!']], msg + ' ' + byline + '. Sing along!');
+            }
+            r.appendChild(el('button', { 'class': 'btn choice', onclick: function () { answer(true); } }, 'I knew it!'));
+            r.appendChild(el('button', { 'class': 'btn choice', onclick: function () { answer(false); } }, 'Ah, of course'));
+            reveal.appendChild(r);
+            say('It is ' + byline + '. Did you know it?');
+          }
+        }, 'Show me the name'));
+        qbox.appendChild(reveal);
+      } else {
+        var right = kind === 'singer' ? s.singer : s.title;
+        var pool = kind === 'singer' ? singers : titles;
+        var nWrong = Math.min(level === 1 ? 1 : 2, pool.length - 1);
+        var options = [right].concat(shuffle(pool.filter(function (t) { return t !== right; })).slice(0, nWrong));
+        var choices = el('div', { 'class': 'choices' }), btns = [];
+        shuffle(options).forEach(function (opt) {
+          var b = el('button', { 'class': 'btn choice song', text: opt });
+          b.addEventListener('click', function () {
+            if (done || b.disabled) return;
+            if (opt === right) {
+              done = true;
+              addClass(b, 'correct'); removeClass(b, 'nudge');
+              btns.forEach(function (x) { if (x !== b) { x.disabled = true; addClass(x, 'faded'); } });
+              if (!missed) firstTry++;
+              logResult('music', !missed);
+              var msg = missed ? "That's it!" : praise();
+              var lines = [['praise', msg]];
+              if (kind === 'singer') lines.push(['extra', s.singer + ', singing ' + s.title]);
+              else if (s.singer) lines.push(['extra', byline]);
+              lines.push(['extra', 'Sing along!']);
+              singAlong(lines, msg + ' ' + (kind === 'singer' ? s.singer + ', singing ' + s.title : byline) + '. Sing along!');
+            } else {
+              missed = true;
+              b.disabled = true; addClass(b, 'faded');
+              btns.forEach(function (x) { if (x.textContent === right) addClass(x, 'nudge'); });
+            }
+          });
+          btns.push(b); choices.appendChild(b);
+        });
+        qbox.appendChild(choices);
+      }
+      var again = el('button', {
+        'class': 'btn small', onclick: function () { if (!done) { addClass(note, 'playing'); playSong(s, s.start || 0, 20); } }
+      }, 'Play it again');
+      qbox.appendChild(again);
+      c.appendChild(after);
+      playSong(s, s.start || 0, 20, function (ok) {
+        if (!ok) after.appendChild(el('div', { 'class': 'extra', text: 'Sorry, this song could not be played.' }));
+      });
+    }
+    function finish() {
+      stopMusic();
+      var ratio = firstTry / order.length;
+      if (ratio >= 0.8) setLevel('music', level + 1, 2);
+      else if (ratio < 0.5) setLevel('music', level - 1, 2);
+      doneScreen(c, 'Lovely singing!', 'That was ' + order.length + ' songs.', music);
+    }
+    show();
+  }
+
+  /* =====================================================================
+   * PICTURE GAMES (the photos themselves are in pics.js)
+   * ===================================================================== */
+  var PICS = window.PASTIMES_PICS || [];
+  // what the others have in common, and the label on a sorting button
+  var PIC_GROUPS = {
+    fruit: { all: 'fruit', label: 'Fruit' },
+    animals: { all: 'animals', label: 'Animals' },
+    flowers: { all: 'flowers', label: 'Flowers' },
+    kitchen: { all: 'things from the kitchen', label: 'Kitchen' },
+    travel: { all: 'ways to get about', label: 'Getting about' },
+    music: { all: 'musical instruments', label: 'Music' }
+  };
+  // pairs that could fairly be argued about are never mixed
+  var PIC_CLASH = { fruit: 'kitchen', kitchen: 'fruit', flowers: 'fruit' };
+  function picsIn(group) { return shuffle(PICS.filter(function (p) { return p.g === group; })); }
+  function pickGroups(n) {
+    var out = [];
+    shuffle(Object.keys(PIC_GROUPS)).forEach(function (g) {
+      var clash = out.some(function (o) { return PIC_CLASH[o] === g || PIC_CLASH[g] === o; });
+      if (out.length < n && !clash) out.push(g);
+    });
+    return out;
+  }
+  function picture(p, cls) { return el('img', { src: p.s, alt: p.n, 'class': cls || 'pic' }); }
+
+  function pictureMenu() {
+    var c = screen('Picture Games');
+    var t = gameTiles(PICTURE_GAMES);
+    addClass(t, 'big');
+    c.appendChild(t);
+  }
+
+  /* Shared by the three games with an answer. setup() fills in one question and
+   * calls round.right(words) or round.wrong(). Nothing can be lost: a wrong
+   * choice fades and the right one glows. */
+  function pictureRounds(cfg) {
+    var c = screen(cfg.title), level = getLevel(cfg.id, 1, cfg.max), n = 0, firstTry = 0;
+    function show() {
+      c.innerHTML = '';
+      var missed = false, over = false, last = n === cfg.total - 1;
+      c.appendChild(el('div', { 'class': 'counter', text: (n + 1) + ' of ' + cfg.total }));
+      var area = el('div', { 'class': 'pic-area' }), after = el('div', { 'class': 'after' });
+      c.appendChild(area); c.appendChild(after);
+      cfg.setup(area, level, {
+        n: n,
+        over: function () { return over; },
+        wrong: function () { missed = true; },
+        right: function (words) {
+          if (over) return;
+          over = true;
+          if (!missed) firstTry++;
+          logResult(cfg.id, !missed);
+          var msg = missed ? "That's it!" : praise();
+          after.appendChild(el('div', { 'class': 'praise', text: msg }));
+          after.appendChild(el('div', { 'class': 'extra', text: words }));
+          chime(); say(msg + ' ' + words);
+          if (last) after.appendChild(el('button', { 'class': 'btn primary', onclick: finish }, 'Finish'));
+          else later(function () { n++; show(); }, pauseFor(msg + ' ' + words));
+        }
+      });
+    }
+    function finish() {
+      var r = firstTry / cfg.total;
+      if (r >= 0.85) setLevel(cfg.id, level + 1, cfg.max);
+      else if (r < 0.6) setLevel(cfg.id, level - 1, cfg.max);
+      doneScreen(c, 'Well done!', cfg.done, cfg.screen);
+    }
+    show();
+  }
+
+  /* ---- Missing Piece: a two-piece jigsaw ----
+   * Level 1: two pieces to choose from. Level 2: three. Level 3: three alike
+   * pictures, and the missing half may be on either side. */
+  var JW = 440, JH = 330, JR = 34;
+  // the wavy join down the middle, with one round tab pointing right
+  function jigsawPath(ctx, side) {
+    var m = JW / 2;
+    ctx.beginPath();
+    ctx.moveTo(side === 'left' ? 0 : JW, 0);
+    ctx.lineTo(m, 0);
+    ctx.lineTo(m, JH / 2 - 0.8 * JR);
+    ctx.arc(m + 0.6 * JR, JH / 2, JR, -2.2143, 2.2143, false);
+    ctx.lineTo(m, JH);
+    ctx.lineTo(side === 'left' ? 0 : JW, JH);
+    ctx.closePath();
+  }
+  function drawCover(ctx, img) {
+    var k = Math.max(JW / img.width, JH / img.height), w = img.width * k, h = img.height * k;
+    ctx.drawImage(img, (JW - w) / 2, (JH - h) / 3, w, h);   // a little above centre, for faces
+  }
+  function drawHalf(ctx, img, side) {
+    ctx.save(); jigsawPath(ctx, side); ctx.clip(); drawCover(ctx, img); ctx.restore();
+    jigsawPath(ctx, side); ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,.45)'; ctx.stroke();
+  }
+  function loadImages(list, cb) {
+    var left = list.length, imgs = [];
+    list.forEach(function (p, i) {
+      var im = new Image();
+      im.onload = im.onerror = function () { if (--left === 0) cb(imgs); };
+      imgs[i] = im; im.src = p.s;
+    });
+  }
+  function jigsaw() {
+    // one family photo can turn up among the others
+    var family = shuffle(getPeople().filter(function (p) { return photoOf(p.id); })).slice(0, 1).map(function (p) {
+      return { n: p.name, words: 'It is ' + describe(p) + '.', s: photoOf(p.id), g: 'family' };
+    });
+    var todo = shuffle(family.concat(shuffle(PICS.slice()).slice(0, 6 - family.length)));
+    pictureRounds({
+      id: 'jigsaw', title: 'Missing Piece', max: 3, total: todo.length, screen: jigsaw, done: 'All the pictures are finished.',
+      setup: function (area, level, round) {
+        var p = todo[round.n], gap = level === 3 && Math.random() < 0.5 ? 'left' : 'right', kept = gap === 'left' ? 'right' : 'left';
+        var others = shuffle(PICS.filter(function (o) { return o !== p && (level < 3 || p.g === 'family' || o.g === p.g); })).slice(0, level === 1 ? 1 : 2);
+        area.appendChild(el('div', { 'class': 'prompt smaller', text: 'Which piece finishes the picture?' }));
+        var row = el('div', { 'class': 'jig choices' });
+        area.appendChild(row);
+        loadImages([p].concat(others), function (imgs) {
+          var board = el('canvas', { width: JW, height: JH, 'class': 'jig-board' }), bx = board.getContext('2d');
+          jigsawPath(bx, gap); bx.fillStyle = '#fff'; bx.fill();
+          drawHalf(bx, imgs[0], kept);
+          row.appendChild(board);
+          var btns = [];
+          shuffle(imgs.map(function (_, i) { return i; })).forEach(function (i) {
+            // the right-hand piece is exactly half; the left-hand one is wider by its tab
+            var w = gap === 'left' ? JW / 2 + 1.6 * JR + 3 : JW / 2 + 3;
+            var cv = el('canvas', { width: w, height: JH }), x = cv.getContext('2d');
+            if (gap === 'right') x.translate(3 - JW / 2, 0);
+            drawHalf(x, imgs[i], gap);
+            var b = el('button', { 'class': 'piece', 'aria-label': 'Piece' }, cv);
+            b.addEventListener('click', function () {
+              if (round.over() || b.disabled) return;
+              if (i !== 0) { round.wrong(); b.disabled = true; addClass(b, 'faded'); btns[0].className = 'piece nudge'; return; }
+              bx.clearRect(0, 0, JW, JH); drawCover(bx, imgs[0]);
+              btns.forEach(function (o) { o.style.display = 'none'; });
+              addClass(board, 'whole');
+              round.right(p.words || 'It is ' + p.a + '.');
+            });
+            btns[i] = b; row.appendChild(b);
+          });
+          if (round.n === 0) say('Which piece finishes the picture?');
+        });
+      }
+    });
+  }
+
+  /* ---- Odd One Out ---- */
+  function oddOneOut() {
+    pictureRounds({
+      id: 'oddone', title: 'Odd One Out', max: 2, total: 6, screen: oddOneOut, done: 'You found all the odd ones out.',
+      setup: function (area, level, round) {
+        var gs = pickGroups(2), odd = picsIn(gs[1])[0], same = picsIn(gs[0]).slice(0, level === 1 ? 2 : 3);
+        area.appendChild(el('div', { 'class': 'prompt smaller', text: 'Which one is the odd one out?' }));
+        var row = el('div', { 'class': 'choices' }), oddBtn;
+        shuffle(same.concat([odd])).forEach(function (p) {
+          var b = el('button', { 'class': 'pic-btn' + (level === 1 ? ' big' : '') }, [picture(p), el('span', { text: p.n })]);
+          b.addEventListener('click', function () {
+            if (round.over() || b.disabled) return;
+            if (p === odd) { addClass(b, 'correct'); removeClass(b, 'nudge'); round.right('The others are all ' + PIC_GROUPS[gs[0]].all + '.'); }
+            else { round.wrong(); b.disabled = true; addClass(b, 'faded'); addClass(oddBtn, 'nudge'); }
+          });
+          if (p === odd) oddBtn = b;
+          row.appendChild(b);
+        });
+        area.appendChild(row);
+        if (round.n === 0) say('Which one is the odd one out?');
+      }
+    });
+  }
+
+  /* ---- Sort It Out: which group does it belong in? ---- */
+  function sortItOut() {
+    var level = getLevel('sortit', 1, 2), gs = pickGroups(level + 1), items = [];
+    gs.forEach(function (g) { items = items.concat(picsIn(g).slice(0, level === 1 ? 4 : 3)); });
+    items = shuffle(items).slice(0, 8);
+    pictureRounds({
+      id: 'sortit', title: 'Sort It Out', max: 2, total: items.length, screen: sortItOut, done: 'Everything is in its place.',
+      setup: function (area, lvl, round) {
+        var p = items[round.n], btns = {};
+        area.appendChild(el('div', { 'class': 'prompt smaller', text: 'Where does this belong?' }));
+        var row = el('div', { 'class': 'choices sort-btns' });
+        gs.forEach(function (g) {
+          var b = btns[g] = el('button', { 'class': 'btn choice', text: PIC_GROUPS[g].label });
+          b.addEventListener('click', function () {
+            if (round.over() || b.disabled) return;
+            if (g === p.g) { addClass(b, 'correct'); removeClass(b, 'nudge'); round.right(p.n + ': ' + PIC_GROUPS[g].label.toLowerCase() + '.'); }
+            else { round.wrong(); b.disabled = true; addClass(b, 'faded'); addClass(btns[p.g], 'nudge'); }
+          });
+          row.appendChild(b);
+        });
+        area.appendChild(el('div', { 'class': 'sort-row' }, [
+          el('div', {}, [picture(p, 'pic mid'), el('div', { 'class': 'extra', text: p.n })]), row
+        ]));
+        if (round.n === 0) say('Where does this belong?');
+      }
+    });
+  }
+
+  /* ---- Remember When?: pictures to chat about. No answers, no hurry. ---- */
+  function rememberWhen() {
+    var c = screen('Remember When?'), list = shuffle(PICS.filter(function (p) { return p.q; })).slice(0, 6), n = 0;
+    function show() {
+      c.innerHTML = '';
+      var p = list[n], last = n === list.length - 1;
+      c.appendChild(el('div', { 'class': 'remember' }, [
+        picture(p, 'pic large'),
+        el('div', { 'class': 'remember-words' }, [
+          el('div', { 'class': 'chat-q', text: p.n }),
+          el('div', { 'class': 'extra', text: p.q }),
+          el('button', {
+            'class': 'btn primary', onclick: function () {
+              logResult('remember', true);
+              if (last) doneScreen(c, 'Lovely memories!', 'Thank you for sharing them.', rememberWhen);
+              else { hush(); n++; show(); }
+            }
+          }, last ? 'Finish' : 'Next picture')
+        ])
+      ]));
+      say(p.n + '. ' + p.q);
+    }
+    show();
+  }
+
+  /* =====================================================================
    * HELPER SETTINGS
    * ===================================================================== */
   function readPhoto(file, cb) {
@@ -1198,7 +2071,7 @@
     img.src = dataUrl;
   }
 
-  var GAME_NAMES = { words: 'Word Search', sayings: 'Finish the Saying', square: 'Number Square', market: 'Market Sums', faces: "Who's This?" };
+  var GAME_NAMES = { words: 'Word Search', sayings: 'Finish the Saying', square: 'Number Square', market: 'Market Sums', faces: "Who's This?", bingo: 'Bingo', music: 'Finish the Song', jigsaw: 'Missing Piece', oddone: 'Odd One Out', sortit: 'Sort It Out', remember: 'Remember When?' };
 
   function carer() {
     var c = screen('Helper settings');
@@ -1257,6 +2130,53 @@
     renderVoices();
     // some tablets only list their voices a moment after the page opens
     later(renderVoices, 1200);
+
+    // --- Pronunciation ---
+    c.appendChild(el('h2', { text: 'Pronunciation' }));
+    c.appendChild(el('p', { text: 'If the voice says a word or name wrongly, add it here with how it should sound. Write it the way it sounds, e.g. "Siobhan" said as "Shiv-awn".' }));
+    var sayBox = el('div');
+    c.appendChild(sayBox);
+    function renderSayAs() {
+      sayBox.innerHTML = '';
+      var list = sayAsList();
+      list.forEach(function (pair, i) {
+        sayBox.appendChild(el('div', { 'class': 'person' }, [
+          el('div', { 'class': 'pname', text: pair[0] + '  \u2192  ' + pair[1] }),
+          el('button', { 'class': 'btn small', onclick: function () { say(pair[0]); } }, 'Hear it'),
+          el('button', {
+            'class': 'btn small danger', onclick: function () {
+              list.splice(i, 1); store.set('say_as', list); renderSayAs();
+            }
+          }, 'Remove')
+        ]));
+      });
+    }
+    renderSayAs();
+    c.appendChild(el('label', { text: 'Word as written:' }));
+    var sayFrom = el('input', { type: 'text' });
+    c.appendChild(sayFrom);
+    c.appendChild(el('label', { text: 'Say it as:' }));
+    var sayTo = el('input', { type: 'text' });
+    c.appendChild(sayTo);
+    c.appendChild(el('div', {}, [
+      el('button', {
+        'class': 'btn small', onclick: function () {
+          var to = sayTo.value.replace(/^\s+|\s+$/g, '');
+          if (to) say(to); // hear the new spelling before adding it
+        }
+      }, 'Try it'),
+      el('button', {
+        'class': 'btn small primary', onclick: function () {
+          var from = sayFrom.value.replace(/^\s+|\s+$/g, ''), to = sayTo.value.replace(/^\s+|\s+$/g, '');
+          if (!from || !to) { alert('Please fill in both boxes.'); return; }
+          var list = sayAsList().filter(function (p) { return p[0].toLowerCase() !== from.toLowerCase(); });
+          list.push([from, to]);
+          store.set('say_as', list);
+          sayFrom.value = ''; sayTo.value = '';
+          renderSayAs(); flash('Added'); say(from);
+        }
+      }, 'Add')
+    ]));
 
     // --- People ---
     c.appendChild(el('h2', { text: "Family photos (Who's This?)" }));
@@ -1322,6 +2242,202 @@
     }, 'Add person');
     c.appendChild(el('div', {}, addBtn));
 
+    // --- Music ---
+    c.appendChild(el('h2', { text: 'Music (Finish the Song)' }));
+    c.appendChild(el('p', { text: 'Add songs she knows and loves, for example copied from her CDs. Music stays on this tablet only. Five or more songs work best.' }));
+    var songBox = el('div');
+    c.appendChild(songBox);
+    function renderSongs() {
+      songBox.innerHTML = '';
+      var list = songList();
+      if (!list.length) songBox.appendChild(el('p', { text: 'No songs added yet.' }));
+      else songBox.appendChild(el('p', { text: list.length + (list.length === 1 ? ' song:' : ' songs:') }));
+      list.forEach(function (s) {
+        var row = el('div', { 'class': 'person' });
+        function view() {
+          row.innerHTML = '';
+          row.appendChild(el('div', { 'class': 'pname', text: s.title + (s.singer ? ' \u2013 ' + s.singer : '') + (s.start ? ' (from ' + s.start + 's)' : '') }));
+          row.appendChild(el('button', { 'class': 'btn small', onclick: function () { playSong(s, s.start || 0, 10, function (ok) { if (!ok) alert('Sorry, that song could not be played.'); }); } }, 'Play'));
+          row.appendChild(el('button', { 'class': 'btn small', onclick: edit }, 'Edit'));
+          row.appendChild(el('button', {
+            'class': 'btn small danger', onclick: function () {
+              if (!confirm('Remove ' + s.title + '?')) return;
+              stopMusic();
+              store.set('songs', songList().filter(function (o) { return o.id !== s.id; }));
+              songDelete(s.id);
+              renderSongs();
+            }
+          }, 'Remove'));
+        }
+        function edit() {
+          row.innerHTML = '';
+          var f = songFields(s.title, s.singer, s.start);
+          row.appendChild(f.box);
+          row.appendChild(el('button', {
+            'class': 'btn small primary', onclick: function () {
+              var v = f.values();
+              if (!v.title) { alert('Please type the song title.'); return; }
+              var list = songList();
+              list.forEach(function (o) { if (o.id === s.id) { o.title = v.title; o.singer = v.singer; o.start = v.start; } });
+              store.set('songs', list);
+              s.title = v.title; s.singer = v.singer; s.start = v.start;
+              view(); flash('Saved');
+            }
+          }, 'Save'));
+          row.appendChild(el('button', { 'class': 'btn small', onclick: view }, 'Cancel'));
+        }
+        view();
+        songBox.appendChild(row);
+      });
+    }
+    renderSongs();
+
+    // --- Loudness ---
+    c.appendChild(el('label', { text: 'Music loudness (tap one to hear a sample):' }));
+    var louds = [[1, 'Normal'], [2, 'Louder'], [4, 'Loudest']], loudBtns = [], loudRow = el('div');
+    var loudMsg = el('p', { text: 'Turn the volume up on the side of the tablet too, while a song is playing.' });
+    function paintLoud() { loudBtns.forEach(function (b, i) { b.className = 'btn small' + (louds[i][0] === settings().boost ? ' primary' : ''); }); }
+    function setLoud(v) { s.boost = v; store.set('settings', s); resetPlayer(); unlockPlayer(); paintLoud(); }
+    louds.forEach(function (L) {
+      var b = el('button', {
+        'class': 'btn small', onclick: function () {
+          setLoud(L[0]);
+          var song = songList()[0];
+          if (!song) { loudMsg.textContent = 'Saved. Add a song to hear the difference.'; return; }
+          loudMsg.textContent = 'Playing a sample of ' + song.title + '\u2026';
+          playSong(song, (song.start || 0) + 15, 8, function (ok) {
+            if (!ok) { loudMsg.textContent = 'Sorry, that song could not be played.'; return; }
+            if (L[0] === 1) return;
+            // listen for up to 6 seconds; if nothing comes through, go back to Normal
+            var tries = 0;
+            (function check() {
+              later(function () {
+                if (settings().boost !== L[0]) return;
+                if (boostHeard()) { loudMsg.textContent = L[1] + ' is working. If it sounds crackly, choose a lower setting.'; return; }
+                if (++tries < 12) { check(); return; }
+                setLoud(1);
+                loudMsg.textContent = "This tablet's browser can't make music louder, so it is back on Normal. A small speaker plugged into the headphone socket will help.";
+              }, 500);
+            })();
+          });
+        }
+      }, L[1]);
+      loudBtns.push(b); loudRow.appendChild(b);
+    });
+    paintLoud();
+    c.appendChild(loudRow);
+    c.appendChild(loudMsg);
+
+    // Title, singer and start boxes, used both for new and existing songs.
+    function songFields(title, singer, start) {
+      var t = el('input', { type: 'text' }), si = el('input', { type: 'text' }), st = el('input', { type: 'text', inputmode: 'numeric', 'class': 'short' });
+      t.value = title || ''; si.value = singer || ''; st.value = start ? String(start) : '';
+      var box = el('div', { 'class': 'song-fields' }, [
+        el('label', {}, ['Title (what she will choose from)', t]),
+        el('label', {}, ['Singer', si]),
+        el('label', {}, ['Start from (seconds, to skip a long intro)', st])
+      ]);
+      return { box: box, values: function () { return { title: tidyTitle(t.value), singer: strip(si.value), start: parseInt(st.value, 10) || 0 }; } };
+    }
+
+    // Adding songs: pick one or many files, check the names, then save them all.
+    c.appendChild(el('h2', { text: 'Add songs' }));
+    c.appendChild(el('p', { text: 'Choose songs from the tablet. You can pick several at once (in most pickers, press and hold a song, then tap the others). The names are filled in from each file; check them, then tap Save.' }));
+    var picker = el('input', { type: 'file', accept: 'audio/*' });
+    picker.multiple = true;
+    c.appendChild(picker);
+    var pendBox = el('div');
+    c.appendChild(pendBox);
+    var pending = [];
+    var saveBtn = el('button', { 'class': 'btn primary' }, 'Save songs');
+    var saveWrap = el('div', { style: 'display:none' }, saveBtn);
+    c.appendChild(saveWrap);
+
+    function knownSingers() {
+      var names = ['Frank Sinatra', 'Andrea Bocelli', 'Dean Martin', 'Nat King Cole', 'Vera Lynn', 'Matt Monro', 'Tony Bennett', 'Ella Fitzgerald', 'Elvis Presley', 'Doris Day', 'Shirley Bassey', 'Cliff Richard', 'Bing Crosby', 'Perry Como', 'Andy Williams', 'Tom Jones', 'Engelbert Humperdinck', 'Luciano Pavarotti'];
+      songList().concat(pending).forEach(function (s) { if (s.singer && names.indexOf(s.singer) === -1) names.push(s.singer); });
+      return names;
+    }
+    function renderPending() {
+      pendBox.innerHTML = '';
+      saveWrap.style.display = pending.length ? '' : 'none';
+      var n = 0;
+      pending.forEach(function (p) { if (p.tick.checked) n++; });
+      saveBtn.textContent = 'Save ' + n + (n === 1 ? ' song' : ' songs');
+      pending.forEach(function (p, i) {
+        var card = el('div', { 'class': 'imp' + (p.tick.checked ? '' : ' off') });
+        card.appendChild(el('div', { 'class': 'imp-top' }, [
+          el('label', { 'class': 'tick' }, [p.tick, ' Add this song']),
+          el('span', { 'class': 'imp-file', text: p.file.name }),
+          el('button', { 'class': 'btn small', onclick: function () { previewFile(p.file, p.fields.values().start, 10); } }, 'Hear it'),
+          el('button', { 'class': 'btn small danger', onclick: function () { pending.splice(i, 1); renderPending(); } }, 'Take off list')
+        ]));
+        if (p.note) card.appendChild(el('div', { 'class': 'imp-note', text: p.note }));
+        card.appendChild(p.fields.box);
+        pendBox.appendChild(card);
+      });
+    }
+    picker.addEventListener('change', function () {
+      var files = [], i;
+      for (i = 0; picker.files && i < picker.files.length; i++) files.push(picker.files[i]);
+      picker.value = '';
+      var have = {};
+      songList().concat(pending.map(function (p) { return p.fields.values(); })).forEach(function (s) { have[s.title.toLowerCase()] = 1; });
+      (function next() {
+        if (!files.length) { renderPending(); return; }
+        var f = files.shift();
+        readTags(f, function (tag) {
+          var g = guessFromName(f.name, knownSingers());
+          var title = tidyTitle(tag.title || g.title), singer = tag.singer || g.singer || '';
+          var tick = el('input', { type: 'checkbox' });
+          var p = { file: f, tick: tick, fields: songFields(title, singer, 0), singer: singer };
+          tick.checked = true;
+          if (have[title.toLowerCase()]) { tick.checked = false; p.note = 'Already added, so not ticked.'; }
+          have[title.toLowerCase()] = 1;
+          tick.addEventListener('change', renderPending);
+          pending.push(p);
+          next();
+        });
+      })();
+    });
+    saveBtn.addEventListener('click', function () {
+      var todo = pending.filter(function (p) { return p.tick.checked; });
+      for (var i = 0; i < todo.length; i++) {
+        if (!todo[i].fields.values().title) { alert('One of the songs has no title. Please type one, or untick it.'); return; }
+      }
+      if (!todo.length) return;
+      stopMusic();
+      saveBtn.disabled = true;
+      var saved = 0, failed = [], total = todo.length;
+      (function next() {
+        if (!todo.length) {
+          saveBtn.disabled = false;
+          pending = pending.filter(function (p) { return failed.indexOf(p) !== -1 || !p.tick.checked; });
+          renderPending(); renderSongs();
+          if (failed.length) alert(saved + ' saved. ' + failed.length + ' could not be saved (they are still in the list). The tablet may be full.');
+          else flash(saved + (saved === 1 ? ' song added' : ' songs added'));
+          return;
+        }
+        var p = todo.shift(), v = p.fields.values();
+        saveBtn.textContent = 'Saving ' + (total - todo.length) + ' of ' + total + '\u2026';
+        var fr = new FileReader();
+        fr.onload = function () {
+          var id = 's' + Date.now() + Math.floor(Math.random() * 1000);
+          songPut(id, { data: fr.result, type: p.file.type || 'audio/mpeg' }, function (ok) {
+            if (ok) {
+              var list = songList();
+              list.push({ id: id, title: v.title, singer: v.singer, start: v.start });
+              store.set('songs', list);
+              saved++;
+            } else failed.push(p);
+            next();
+          });
+        };
+        fr.onerror = function () { failed.push(p); next(); };
+        fr.readAsArrayBuffer(p.file);
+      })();
+    });
+
     // --- Progress ---
     c.appendChild(el('h2', { text: 'Last 7 days' }));
     var L = store.get('log', []), since = Date.now() - 7 * 864e5, agg = {}, days = {};
@@ -1332,7 +2448,7 @@
       days[new Date(e.t).toDateString()] = 1;
     });
     var tbl = el('table', { 'class': 'stats' }, el('tr', {}, [el('th', { text: 'Game' }), el('th', { text: 'Answers' }), el('th', { text: 'Right first time' }), el('th', { text: 'Level' })]));
-    var maxes = { words: WS_MAX, sayings: 2, square: SQ_MAX, market: 3, faces: 0 };
+    var maxes = { words: WS_MAX, sayings: 2, square: SQ_MAX, market: 3, faces: 0, bingo: BINGO_MAX, music: 2, jigsaw: 3, oddone: 2, sortit: 2, remember: 0 };
     Object.keys(GAME_NAMES).forEach(function (g) {
       var a = agg[g] || { n: 0, ok: 0 };
       var lvl = maxes[g] ? getLevel(g, g === 'words' ? 2 : 1, maxes[g]) + ' of ' + maxes[g] : '-';
@@ -1349,6 +2465,17 @@
       }
     }, 'Reset difficulty'));
 
+    // --- Photo credits ---
+    c.appendChild(el('h2', { text: 'Photo credits' }));
+    var credits = el('div', { 'class': 'credits', style: 'display:none' });
+    c.appendChild(el('button', { 'class': 'btn small', onclick: function () { credits.style.display = credits.style.display ? '' : 'none'; } }, 'Show or hide'));
+    credits.appendChild(el('p', { text: 'The pictures come from Wikimedia Commons, shared free by the people below. They have been cropped and made smaller, and the Missing Piece game cuts them in two.' }));
+    PICS.forEach(function (p) {
+      credits.appendChild(el('p', {}, [p.n + ': \u201C' + p.file + '\u201D by ' + p.by + ', ',
+        p.lurl ? el('a', { href: p.lurl, target: '_blank' }, p.lic) : p.lic, ', ', el('a', { href: p.page, target: '_blank' }, 'source')]));
+    });
+    c.appendChild(credits);
+
     // --- Tips ---
     c.appendChild(el('h2', { text: 'Tips' }));
     c.appendChild(el('ul', {}, [
@@ -1362,8 +2489,8 @@
   /* =====================================================================
    * Start
    * ===================================================================== */
-  GAMES[0].screen = wordSearch; GAMES[1].screen = sayings; GAMES[2].screen = numberSquare;
-  GAMES[3].screen = market; GAMES[4].screen = faces;
+  var SCREENS = { words: wordSearch, sayings: sayings, square: numberSquare, market: market, faces: faces, bingo: bingo, music: music, pictures: pictureMenu, jigsaw: jigsaw, oddone: oddOneOut, sortit: sortItOut, remember: rememberWhen };
+  ALL_GAMES.forEach(function (g) { g.screen = SCREENS[g.id]; });
   go(resumeScreen());
   if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
     try { navigator.serviceWorker.register('sw.js'); } catch (e) {}

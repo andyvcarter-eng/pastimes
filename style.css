@@ -178,3 +178,142 @@ html, body { overflow: hidden; overscroll-behavior: none; }
   background: #F2C14E; border: 3px solid #C98A1B; border-radius: 50%; width: 92px; height: 92px; font-size: 32px;
   display: -webkit-inline-flex; display: inline-flex; -webkit-align-items: center; align-items: center; -webkit-justify-content: center; justify-content: center;
 }
+
+/* ---------- home: seven tiles in two rows on a 7" tablet ---------- */
+.tile { width: 208px; max-width: 23vw; min-height: 138px; margin: 8px; font-size: 24px; }
+.tile .icon { font-size: 40px; }
+.tile svg { width: 46px; height: 46px; }
+@media (orientation: portrait) { .tile { width: 44vw; max-width: 44vw; } }
+
+/* ---------- bingo ---------- */
+.bingo-wrap { display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center; -webkit-justify-content: center; justify-content: center; }
+.bingo-wrap.portrait { -webkit-flex-direction: column; flex-direction: column; }
+.bingo-card { background: #fff; border: 4px solid #A0527A; border-radius: 12px; padding: 6px; }
+.bingo-row { display: -webkit-flex; display: flex; }
+.bingo-num {
+  width: 84px; height: 84px; margin: 4px; border: 2px solid #d9cfc0; border-radius: 10px; background: #fff;
+  font-size: 36px; font-weight: bold; color: #1F2A30;
+}
+.bingo-num.daubed { background: #D6336C; border-color: #A0527A; color: #fff; border-radius: 50%; }
+.bingo-caller { margin-left: 30px; text-align: center; width: 300px; }
+.bingo-wrap.portrait .bingo-caller { margin: 16px 0 0; }
+.bingo-ball {
+  width: 150px; height: 150px; margin: 0 auto; border-radius: 50%; background: #F2C14E; border: 6px solid #fff;
+  -webkit-box-shadow: 0 4px 14px rgba(0,0,0,.25); box-shadow: 0 4px 14px rgba(0,0,0,.25);
+  font-size: 68px; font-weight: bold; line-height: 138px; color: #1F2A30;
+}
+.bingo-call { font-size: 28px; font-style: italic; margin: 12px 0 6px; min-height: 36px; color: #A0527A; font-weight: bold; }
+.bingo-recent { min-height: 44px; margin-bottom: 6px; }
+.bingo-old { display: inline-block; width: 40px; height: 40px; line-height: 40px; border-radius: 50%; background: #efe6d6; margin: 2px; font-size: 18px; font-weight: bold; }
+
+/* ---------- finish the song ---------- */
+.music-note { width: 110px; height: 110px; border-radius: 50%; background: #3E5C9A; padding: 24px; margin: 6px auto; }
+.music-note svg { width: 62px; height: 62px; }
+.music-note.playing { -webkit-animation: bob 1.2s ease-in-out infinite; animation: bob 1.2s ease-in-out infinite; }
+@-webkit-keyframes bob { 0%,100% { -webkit-transform: translateY(0); } 50% { -webkit-transform: translateY(-8px); } }
+@keyframes bob { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-8px); } }
+.choice.song { font-size: 26px; max-width: 300px; }
+
+/* =====================================================================
+ * STYLE B – "Picture cards": soft colour tiles, big icons, photo of the day.
+ * Each screen's colours come from applyTheme() in app.js.
+ * ===================================================================== */
+body { background: #F7F7F4; }
+.topbar { min-height: 72px; border-bottom: 2px solid rgba(0,0,0,.06); }
+.topbar .btn { border-width: 3px; }
+
+/* home header: photo on the left, the day in big letters beside it */
+.home-head {
+  display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center; -webkit-justify-content: center; justify-content: center;
+  text-align: left; padding: 16px 16px 4px;
+}
+.home-words { margin-left: 4px; }
+.day { font-size: 50px; color: #1F2A30; }
+.date { font-size: 26px; color: #33434b; }
+.greet { font-size: 22px; color: #5b6b72; margin-top: 2px; }
+.today-photo {
+  position: relative; margin: 0 22px 0 0; padding: 0; border: 4px solid #fff; border-radius: 14px; background: #E4E1D8;
+  width: 200px; height: 132px; overflow: hidden; -webkit-box-shadow: 0 2px 8px rgba(0,0,0,.15); box-shadow: 0 2px 8px rgba(0,0,0,.15);
+}
+.today-photo img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.today-name {
+  position: absolute; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,.45); color: #fff;
+  font-size: 18px; font-weight: bold; padding: 2px 0; text-align: center;
+}
+
+/* tiles: soft background, big icon and name in the game's own colour */
+.tile {
+  border: 2px solid rgba(0,0,0,.06); border-radius: 18px;
+  -webkit-box-shadow: 0 3px 0 rgba(0,0,0,.08); box-shadow: 0 3px 0 rgba(0,0,0,.08);
+}
+.tile:active { -webkit-box-shadow: 0 1px 0 rgba(0,0,0,.08); box-shadow: 0 1px 0 rgba(0,0,0,.08); }
+.tile-icon { display: block; width: 56px; height: 56px; margin-bottom: 6px; }
+.tile-icon svg { width: 56px; height: 56px; margin: 0; }
+.tile-name { display: block; font-size: 23px; font-weight: bold; line-height: 1.15; }
+
+/* softer, roomier answer buttons */
+.btn { background: #fff; }
+.choice { -webkit-box-shadow: 0 2px 0 rgba(0,0,0,.08); box-shadow: 0 2px 0 rgba(0,0,0,.08); }
+.ws-grid, .sq, .bingo-card { -webkit-box-shadow: 0 2px 10px rgba(0,0,0,.08); box-shadow: 0 2px 10px rgba(0,0,0,.08); }
+.receipt { border-style: solid; border-color: #e2ddd2; }
+@media (orientation: portrait) {
+  .tile { min-height: 172px; }
+  .tile-icon, .tile-icon svg { width: 64px; height: 64px; }
+}
+
+/* Helper: adding several songs at once */
+.imp { background: #fff; border: 2px solid #ddd6ca; border-radius: 12px; padding: 10px 12px; margin: 10px 0; }
+.imp.off { opacity: .55; }
+.imp-top { display: -webkit-flex; display: flex; -webkit-flex-wrap: wrap; flex-wrap: wrap; -webkit-align-items: center; align-items: center; }
+.imp-top > * { margin: 4px 10px 4px 0; }
+.imp-file { font-size: 15px; color: #777; -webkit-flex: 1; flex: 1; word-break: break-all; }
+.imp-note { font-size: 17px; color: #9A5318; }
+.carer label.tick { display: inline-block; margin: 4px 14px 4px 0; font-weight: bold; }
+.tick input { width: 26px; height: 26px; vertical-align: middle; margin-right: 6px; }
+.song-fields label { margin-top: 6px; }
+.song-fields input[type=text] { display: block; margin-top: 2px; }
+.song-fields input.short { max-width: 120px; }
+.carer .person .song-fields { -webkit-flex: 1; flex: 1; }
+.chat-q { font-size: 30px; font-weight: bold; color: #3E5C9A; margin: 6px 0; }
+.extra.small { font-size: 19px; color: #5b6b72; }
+.after-btns { margin-top: 8px; }
+.reveal { text-align: center; }
+.reveal .prompt { margin-bottom: 0; }
+.qbox { text-align: center; width: 100%; }
+
+/* =====================================================================
+ * Picture games
+ * ===================================================================== */
+.pic-area { width: 100%; text-align: center; }
+.pic { display: block; border-radius: 10px; }
+.pic.mid { width: 293px; height: 220px; margin: 0 auto; border: 4px solid #fff; -webkit-box-shadow: 0 2px 8px rgba(0,0,0,.15); box-shadow: 0 2px 8px rgba(0,0,0,.15); }
+.pic.large { width: 100%; border: 5px solid #fff; -webkit-box-shadow: 0 2px 10px rgba(0,0,0,.18); box-shadow: 0 2px 10px rgba(0,0,0,.18); }
+.pic-btn { width: 200px; margin: 8px; padding: 6px 6px 8px; background: #fff; border: 4px solid #ddd6ca; border-radius: 14px; font-size: 22px; font-weight: bold; color: #1F2A30; }
+.pic-btn .pic { width: 100%; height: 135px; margin-bottom: 6px; pointer-events: none; }
+.pic-btn.big { width: 270px; }
+.pic-btn.big .pic { height: 188px; }
+.jig { -webkit-align-items: center; align-items: center; }
+.jig-board { width: 400px; height: 300px; margin: 0 14px 0 0; border: 3px dashed #9fb5b5; border-radius: 6px; }
+.jig-board.whole { border: 3px solid #C98A1B; }
+.piece { margin: 6px; padding: 10px; background: #fff; border: 4px solid #ddd6ca; border-radius: 14px; }
+.piece canvas { height: 185px; display: block; pointer-events: none; }
+.remember { display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center; -webkit-justify-content: center; justify-content: center; width: 100%; max-width: 900px; padding-top: 10px; }
+.remember .pic { max-width: 500px; }
+.remember-words { -webkit-flex: 1; flex: 1; padding: 0 0 0 26px; text-align: center; }
+.remember-words .btn { margin-top: 22px; }
+.carer .credits p { font-size: 15px; margin: 4px 0; word-wrap: break-word; }
+@media (orientation: portrait) {
+  .remember { display: block; text-align: center; }
+  .remember .pic { margin: 0 auto; }
+  .remember-words { padding: 16px 0 0; }
+  .jig-board { margin: 0 0 10px; }
+}
+.jig-board.whole { margin-right: 0; }
+.tiles.big { max-width: 760px; margin: 0 auto; }
+.tiles.big .tile { width: 300px; max-width: 44vw; min-height: 185px; }
+.tiles.big .tile-icon, .tiles.big .tile-icon svg { width: 76px; height: 76px; }
+.tiles.big .tile-name { font-size: 28px; }
+.sort-row { display: -webkit-flex; display: flex; -webkit-flex-wrap: wrap; flex-wrap: wrap; -webkit-align-items: center; align-items: center; -webkit-justify-content: center; justify-content: center; }
+.sort-btns { width: 300px; margin-left: 24px; -webkit-flex-direction: column; flex-direction: column; -webkit-flex-wrap: nowrap; flex-wrap: nowrap; }
+@media (orientation: portrait) { .sort-btns { margin-left: 0; } }
+@media (orientation: portrait) { .jig-board { margin: 0 70px 10px; } .jig-board.whole { margin: 0; } }
