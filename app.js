@@ -339,6 +339,7 @@
 
   function doneScreen(c, title, sub, againFn) {
     c.innerHTML = '';
+    if (todayOn) { todayGameDone(c, title); return; }
     c.appendChild(el('div', { 'class': 'done-msg', text: title }));
     if (sub) c.appendChild(el('div', { 'class': 'done-sub', text: sub }));
     c.appendChild(el('div', { 'class': 'row' }, [
@@ -347,6 +348,71 @@
     ]));
     chime();
     say(title + ' ' + (sub || ''));
+  }
+
+  /* =====================================================================
+   * TODAY'S GAMES: one button that leads through three games and then stops.
+   * Getting started is the hard part, so each game follows on by itself.
+   * ===================================================================== */
+  var todayOn = false;      // true while the three games are being played
+  function dayNumber() { return Math.floor((Date.now() - new Date().getTimezoneOffset() * 60e3) / 864e5); }
+  // a thinking game, then a longer puzzle, then something warm to finish on
+  function chooseToday(extra) {
+    var warm = ['remember'];
+    if (songList().length >= 3) warm.push('music');
+    if (getPeople().length >= 2) warm.push('faces');
+    var k = dayNumber() + extra;
+    return [['sayings', 'jigsaw', 'market', 'oddone', 'sortit'], ['words', 'bingo', 'square'], warm]
+      .map(function (pool) { return pool[k % pool.length]; });
+  }
+  function todayPlan() {
+    var t = store.get('today', null);
+    if (!t || t.day !== dayNumber()) { t = { day: dayNumber(), extra: 0, done: 0, games: chooseToday(0), on: false }; store.set('today', t); }
+    return t;
+  }
+  function gameById(id) { for (var i = 0; i < ALL_GAMES.length; i++) if (ALL_GAMES[i].id === id) return ALL_GAMES[i]; return null; }
+  function startToday() {
+    var t = todayPlan();
+    if (t.done >= t.games.length) { t.extra++; t.done = 0; t.games = chooseToday(t.extra); }
+    t.on = true; store.set('today', t);
+    go(todayIntro);
+  }
+  // "First, Bingo" - then the game opens by itself, or at once with a tap
+  function todayIntro() {
+    todayOn = true;
+    var t = todayPlan(), id = t.games[t.done];
+    // the helper may have removed the songs or photos since this morning
+    if ((id === 'music' && !songList().length) || (id === 'faces' && !getPeople().length)) { t.games[t.done] = 'remember'; store.set('today', t); }
+    var g = gameById(t.games[t.done]), first = ['First', 'Next', 'Last one'][t.done];
+    var c = screen("Today's Games");
+    c.appendChild(el('div', { 'class': 'counter', text: 'Game ' + (t.done + 1) + ' of ' + t.games.length }));
+    c.appendChild(el('div', { 'class': 'prompt', text: first + '\u2026' }));
+    c.appendChild(el('button', { 'class': 'tile today-next', style: 'background:' + g.soft + ';color:' + g.color, onclick: function () { go(g.screen); } },
+      [el('span', { 'class': 'tile-icon', html: ICONS[g.id] }), el('span', { 'class': 'tile-name', text: g.name })]));
+    say(first + ', ' + g.name + '.');
+    later(function () { go(g.screen); }, 6000);
+  }
+  function todayGameDone(c, title) {
+    var t = todayPlan();
+    t.done++;
+    var over = t.done >= t.games.length, name = settings().name;
+    if (over) t.on = false;
+    store.set('today', t);
+    var sub = over ? "That's today's games finished. Well done" + (name ? ', ' + name : '') + '!' : 'Ready for the next one?';
+    c.appendChild(el('div', { 'class': 'done-msg', text: title }));
+    c.appendChild(el('div', { 'class': 'done-sub', text: sub }));
+    chime(); say(title + ' ' + sub);
+    if (over) { todayOn = false; c.appendChild(el('button', { 'class': 'btn primary', onclick: goHome }, 'Home')); return; }
+    c.appendChild(el('button', { 'class': 'btn primary', onclick: function () { go(todayIntro); } }, 'Next game'));
+    later(function () { go(todayIntro); }, pauseFor(title + ' ' + sub) + 6000);
+  }
+  function todayButton() {
+    var t = todayPlan(), all = t.done >= t.games.length;
+    var words = all ? ["Today's games are done!", 'Play three more'] : t.done ? ["Today's Games", 'Carry on'] : ["Today's Games", 'Start'];
+    return el('button', { 'class': 'today-btn' + (all ? ' done' : ''), onclick: startToday }, [
+      el('span', { 'class': 'today-play', html: all ? '<svg viewBox="0 0 48 48"><path d="M10 25l10 10 19-22" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg>' : '<svg viewBox="0 0 48 48"><path d="M14 7l27 17-27 17z" fill="currentColor"/></svg>' }),
+      el('span', { 'class': 'today-words' }, [el('b', { text: words[0] }), el('span', { text: words[1] })])
+    ]);
   }
 
   /* =====================================================================
@@ -436,6 +502,10 @@
   }
 
   function home() {
+    // leaving part-way is fine: the button on Home offers to carry on
+    todayOn = false;
+    var plan = todayPlan();
+    if (plan.on) { plan.on = false; store.set('today', plan); }
     var s = settings(), now = new Date(), h = now.getHours();
     var greet = h < 12 ? 'Good morning' : (h < 18 ? 'Good afternoon' : 'Good evening');
     if (s.name) greet += ', ' + s.name;
@@ -454,6 +524,7 @@
       el('div', { 'class': 'date', text: dateText }),
       el('div', { 'class': 'greet', text: greet })
     ]));
+    head.appendChild(todayButton());
     APP.appendChild(head);
 
     APP.appendChild(gameTiles(GAMES));
@@ -2058,16 +2129,27 @@
   }
 
   /* ---- Remember When?: pictures to chat about. No answers, no hurry. ---- */
+  // The family's own photos. The pictures are large, so they are kept with the
+  // music (IndexedDB), which holds far more than the settings can.
+  var DEFAULT_MEMORY_Q = 'What do you remember about this?';
+  function getMemories() { return store.get('memories', []); }
   function rememberWhen() {
-    var c = screen('Remember When?'), list = longestUnseen('remember', PICS.filter(function (p) { return p.q; })).slice(0, 6), n = 0;
+    var c = screen('Remember When?'), n = 0;
+    // up to half the pictures are the family's own; the rest are from the app
+    var own = longestUnseen('remember', getMemories().map(function (m) { return { id: m.id, file: m.id, n: m.n, q: m.q }; })).slice(0, 3);
+    var list = shuffle(own.concat(longestUnseen('remember', PICS.filter(function (p) { return p.q; })).slice(0, 6 - own.length)));
     function show() {
       c.innerHTML = '';
-      var p = list[n], last = n === list.length - 1;
+      var p = list[n], last = n === list.length - 1, img;
+      if (p.id) {
+        img = el('img', { 'class': 'pic own', alt: p.n });
+        songGet(p.id, function (rec) { if (rec && rec.img) img.src = rec.img; });
+      } else img = picture(p, 'pic large');
       markSeen('remember', [p]);
       c.appendChild(el('div', { 'class': 'remember' }, [
-        picture(p, 'pic large'),
+        el('div', { 'class': 'remember-pic' }, img),
         el('div', { 'class': 'remember-words' }, [
-          el('div', { 'class': 'chat-q', text: p.n }),
+          p.n ? el('div', { 'class': 'chat-q', text: p.n }) : null,
           el('div', { 'class': 'extra', text: p.q }),
           el('button', {
             'class': 'btn primary', onclick: function () {
@@ -2078,7 +2160,7 @@
           }, last ? 'Finish' : 'Next picture')
         ])
       ]));
-      say(p.n + '. ' + p.q);
+      say((p.n ? p.n + '. ' : '') + p.q);
     }
     show();
   }
@@ -2287,6 +2369,116 @@
       }
     }, 'Add person');
     c.appendChild(el('div', {}, addBtn));
+
+    // --- Old photos ---
+    c.appendChild(el('h2', { text: 'Old photos (Remember When?)' }));
+    c.appendChild(el('p', { text: 'Add old family photos to chat about: holidays, weddings, the street she grew up in. Choose happy ones, and leave out any that might upset her. They stay on this tablet only. Up to three are mixed into each game.' }));
+    var memBox = el('div');
+    c.appendChild(memBox);
+    function memoryFields(n, q) {
+      var a = el('input', { type: 'text' }), b = el('input', { type: 'text' });
+      a.value = n || ''; b.value = q || DEFAULT_MEMORY_Q;
+      return {
+        box: el('div', { 'class': 'song-fields' }, [el('label', {}, ['Caption, e.g. "Southend, summer 1958" (optional)', a]), el('label', {}, ['Question to ask her', b])]),
+        values: function () { return { n: strip(a.value), q: strip(b.value) || DEFAULT_MEMORY_Q }; }
+      };
+    }
+    function renderMemories() {
+      memBox.innerHTML = '';
+      var list = getMemories();
+      if (!list.length) memBox.appendChild(el('p', { text: 'No old photos added yet.' }));
+      list.forEach(function (m) {
+        var row = el('div', { 'class': 'person' }), img = el('img', { alt: '' }), data = null;
+        songGet(m.id, function (rec) { if (rec && rec.img) { data = rec.img; img.src = data; } });
+        function view() {
+          row.innerHTML = '';
+          row.appendChild(img);
+          row.appendChild(el('div', { 'class': 'pname', text: (m.n ? m.n + ' \u2013 ' : '') + m.q }));
+          row.appendChild(el('button', { 'class': 'btn small', onclick: edit }, 'Edit'));
+          row.appendChild(el('button', {
+            'class': 'btn small', onclick: function () {
+              if (!data) return;
+              rotatePhoto(data, function (d) {
+                songPut(m.id, { img: d }, function (ok) { if (ok) { data = d; img.src = d; } else alert('Could not save the rotated photo.'); });
+              });
+            }
+          }, 'Rotate'));
+          row.appendChild(el('button', {
+            'class': 'btn small danger', onclick: function () {
+              if (!confirm('Remove this photo from the app?')) return;
+              store.set('memories', getMemories().filter(function (o) { return o.id !== m.id; }));
+              songDelete(m.id); renderMemories();
+            }
+          }, 'Remove'));
+        }
+        function edit() {
+          row.innerHTML = '';
+          var f = memoryFields(m.n, m.q);
+          row.appendChild(img); row.appendChild(f.box);
+          row.appendChild(el('button', {
+            'class': 'btn small primary', onclick: function () {
+              var v = f.values(), all = getMemories();
+              all.forEach(function (o) { if (o.id === m.id) { o.n = v.n; o.q = v.q; } });
+              store.set('memories', all); m.n = v.n; m.q = v.q; view(); flash('Saved');
+            }
+          }, 'Save'));
+          row.appendChild(el('button', { 'class': 'btn small', onclick: view }, 'Cancel'));
+        }
+        view(); memBox.appendChild(row);
+      });
+    }
+    renderMemories();
+    c.appendChild(el('label', { text: 'Choose photos (you can pick several at once):' }));
+    var memPick = el('input', { type: 'file', accept: 'image/*' });
+    memPick.multiple = true;
+    c.appendChild(memPick);
+    var memNew = el('div'), memWait = [];
+    var memSave = el('button', { 'class': 'btn primary' }, 'Save photos'), memSaveWrap = el('div', { style: 'display:none' }, memSave);
+    c.appendChild(memNew); c.appendChild(memSaveWrap);
+    function renderMemWait() {
+      memNew.innerHTML = '';
+      memSaveWrap.style.display = memWait.length ? '' : 'none';
+      memSave.textContent = 'Save ' + memWait.length + (memWait.length === 1 ? ' photo' : ' photos');
+      memWait.forEach(function (w, i) {
+        memNew.appendChild(el('div', { 'class': 'imp mem-new' }, [
+          el('img', { src: w.img, alt: '' }), w.fields.box,
+          el('button', { 'class': 'btn small', onclick: function () { rotatePhoto(w.img, function (d) { w.img = d; renderMemWait(); }); } }, 'Rotate'),
+          el('button', { 'class': 'btn small danger', onclick: function () { memWait.splice(i, 1); renderMemWait(); } }, 'Take off list')
+        ]));
+      });
+    }
+    memPick.addEventListener('change', function () {
+      var files = [], bad = 0;
+      for (var i = 0; memPick.files && i < memPick.files.length; i++) files.push(memPick.files[i]);
+      memPick.value = '';
+      (function next() {
+        if (!files.length) { renderMemWait(); if (bad) alert(bad + (bad === 1 ? ' photo' : ' photos') + ' could not be read.'); return; }
+        readPhoto(files.shift(), function (d) {
+          if (d) memWait.push({ img: d, fields: memoryFields('', '') }); else bad++;
+          next();
+        });
+      })();
+    });
+    memSave.addEventListener('click', function () {
+      if (memSave.disabled) return;
+      memSave.disabled = true;
+      var failed = [], saved = 0;
+      (function next() {
+        if (!memWait.length) {
+          memSave.disabled = false; memWait = failed;
+          renderMemWait(); renderMemories();
+          if (failed.length) alert(failed.length + ' could not be saved. The tablet may be full.');
+          else flash(saved + (saved === 1 ? ' photo added' : ' photos added'));
+          return;
+        }
+        var w = memWait.shift(), v = w.fields.values(), id = 'm' + Date.now() + Math.floor(Math.random() * 1000);
+        songPut(id, { img: w.img }, function (ok) {
+          if (ok) { var all = getMemories(); all.push({ id: id, n: v.n, q: v.q }); ok = store.set('memories', all); if (!ok) songDelete(id); }
+          if (ok) saved++; else failed.push(w);
+          next();
+        });
+      })();
+    });
 
     // --- Music ---
     c.appendChild(el('h2', { text: 'Music (Finish the Song)' }));
@@ -2537,7 +2729,9 @@
    * ===================================================================== */
   var SCREENS = { words: wordSearch, sayings: sayings, square: numberSquare, market: market, faces: faces, bingo: bingo, music: music, pictures: pictureMenu, jigsaw: jigsaw, oddone: oddOneOut, sortit: sortItOut, remember: rememberWhen };
   ALL_GAMES.forEach(function (g) { g.screen = SCREENS[g.id]; });
-  go(resumeScreen());
+  var openAt = resumeScreen();
+  todayOn = openAt !== home && todayPlan().on;   // reloaded in the middle of today's games
+  go(openAt);
   if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
     try { navigator.serviceWorker.register('sw.js'); } catch (e) {}
   }
