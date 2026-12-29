@@ -2021,7 +2021,13 @@
     list.forEach(function (p, i) {
       var im = new Image();
       im.onload = im.onerror = function () { if (--left === 0) cb(imgs); };
-      imgs[i] = im; im.src = p.s;
+      imgs[i] = im;
+      if (p.s) { im.src = p.s; return; }
+      // one of the family's own photos, kept in the bigger store
+      songGet(p.file, function (rec) {
+        if (rec && rec.img) { im.src = rec.img; return; }
+        p.words = 'It is ' + PICS[0].a + '.'; im.src = PICS[0].s;   // the photo has gone: use one of ours
+      });
     });
   }
   function jigsaw() {
@@ -2029,6 +2035,9 @@
     var family = shuffle(getPeople().filter(function (p) { return photoOf(p.id); })).slice(0, 1).map(function (p) {
       return { n: p.name, words: 'It is ' + describe(p) + '.', s: photoOf(p.id), g: 'family' };
     });
+    // and up to two of the family's own pictures from Remember When?
+    longestUnseen('jigsaw', getMemories().map(function (m) { return { file: m.id, words: m.n ? m.n + '.' : 'What a lovely picture.', g: 'family' }; }))
+      .slice(0, 2).forEach(function (m) { family.push(m); });
     var todo = shuffle(family.concat(longestUnseen('jigsaw', PICS).slice(0, 6 - family.length)));
     pictureRounds({
       id: 'jigsaw', title: 'Missing Piece', max: 3, total: todo.length, screen: jigsaw, done: 'All the pictures are finished.',
@@ -2047,6 +2056,7 @@
         var row = el('div', { 'class': 'jig choices' });
         area.appendChild(row);
         loadImages(pieces.map(function (x) { return x.p; }), function (imgs) {
+          if (!document.body.contains(row)) return;   // she has gone Home meanwhile
           var board = el('canvas', { width: JW, height: JH, 'class': 'jig-board' }), bx = board.getContext('2d');
           drawHalf(bx, imgs[0], kept, join);
           row.appendChild(board);
@@ -2131,7 +2141,17 @@
   /* ---- Remember When?: pictures to chat about. No answers, no hurry. ---- */
   // The family's own photos. The pictures are large, so they are kept with the
   // music (IndexedDB), which holds far more than the settings can.
-  var DEFAULT_MEMORY_Q = 'What do you remember about this?';
+  // Suggested questions ask how a picture feels, not what she can recall, so
+  // there is no wrong answer.
+  var MEMORY_QS = [
+    'What do you like about this picture?',
+    'Would you like to be there now?',
+    'How does this picture make you feel?',
+    'Does it look peaceful or busy to you?',
+    'What would you do first if you were there?',
+    'Who would you like to take there?',
+    'What would you like to eat there?'
+  ], DEFAULT_MEMORY_Q = MEMORY_QS[0];
   function getMemories() { return store.get('memories', []); }
   function rememberWhen() {
     var c = screen('Remember When?'), n = 0;
@@ -2371,22 +2391,31 @@
     c.appendChild(el('div', {}, addBtn));
 
     // --- Old photos ---
-    c.appendChild(el('h2', { text: 'Old photos (Remember When?)' }));
-    c.appendChild(el('p', { text: 'Add old family photos to chat about: holidays, weddings, the street she grew up in. Choose happy ones, and leave out any that might upset her. They stay on this tablet only. Up to three are mixed into each game.' }));
+    c.appendChild(el('h2', { text: 'Holiday and old photos' }));
+    c.appendChild(el('p', { text: 'Add photos to chat about: holiday views, days out, weddings, the street she grew up in. Scenery works well. Choose happy ones, and leave out any that might upset her. They stay on this tablet only. Up to three appear in each game of Remember When?, and up to two in Missing Piece.' }));
     var memBox = el('div');
     c.appendChild(memBox);
+    var qAt = 0;   // go round the suggestions in turn
+    function nextMemoryQ(not) {
+      var q = MEMORY_QS[qAt++ % MEMORY_QS.length];
+      return q === not ? MEMORY_QS[qAt++ % MEMORY_QS.length] : q;
+    }
     function memoryFields(n, q) {
       var a = el('input', { type: 'text' }), b = el('input', { type: 'text' });
-      a.value = n || ''; b.value = q || DEFAULT_MEMORY_Q;
+      a.value = n || ''; b.value = q || nextMemoryQ();
       return {
-        box: el('div', { 'class': 'song-fields' }, [el('label', {}, ['Caption, e.g. "Southend, summer 1958" (optional)', a]), el('label', {}, ['Question to ask her', b])]),
+        box: el('div', { 'class': 'song-fields' }, [
+          el('label', {}, ['Caption, e.g. "Lake Garda, 1994" (optional)', a]),
+          el('label', {}, ['Question to ask her', b]),
+          el('button', { 'class': 'btn small', onclick: function () { b.value = nextMemoryQ(b.value); } }, 'Suggest another question')
+        ]),
         values: function () { return { n: strip(a.value), q: strip(b.value) || DEFAULT_MEMORY_Q }; }
       };
     }
     function renderMemories() {
       memBox.innerHTML = '';
       var list = getMemories();
-      if (!list.length) memBox.appendChild(el('p', { text: 'No old photos added yet.' }));
+      if (!list.length) memBox.appendChild(el('p', { text: 'No photos added yet.' }));
       list.forEach(function (m) {
         var row = el('div', { 'class': 'person' }), img = el('img', { alt: '' }), data = null;
         songGet(m.id, function (rec) { if (rec && rec.img) { data = rec.img; img.src = data; } });
@@ -2685,21 +2714,28 @@
       agg[e.g].n++; agg[e.g].ok += e.ok;
       days[new Date(e.t).toDateString()] = 1;
     });
-    var tbl = el('table', { 'class': 'stats' }, el('tr', {}, [el('th', { text: 'Game' }), el('th', { text: 'Answers' }), el('th', { text: 'Right first time' }), el('th', { text: 'Level' })]));
+    var tbl = el('table', { 'class': 'stats' }, el('tr', {}, [el('th', { text: 'Game' }), el('th', { text: 'Answers' }), el('th', { text: 'Right first time' }), el('th', { text: 'Level now' })]));
     var maxes = { words: WS_MAX, sayings: 2, square: SQ_MAX, market: 3, faces: 0, bingo: BINGO_MAX, music: 2, jigsaw: 3, oddone: 2, sortit: 2, remember: 0 };
+    var lvlCells = {};
     Object.keys(GAME_NAMES).forEach(function (g) {
       var a = agg[g] || { n: 0, ok: 0 };
       var lvl = maxes[g] ? getLevel(g, g === 'words' ? 2 : 1, maxes[g]) + ' of ' + maxes[g] : '-';
       tbl.appendChild(el('tr', {}, [el('td', { text: GAME_NAMES[g] }), el('td', { text: String(a.n) }),
-        el('td', { text: a.n ? Math.round(100 * a.ok / a.n) + '%' : '-' }), el('td', { text: lvl })]));
+        el('td', { text: a.n ? Math.round(100 * a.ok / a.n) + '%' : '-' }), lvlCells[g] = el('td', { text: lvl })]));
     });
     c.appendChild(tbl);
-    c.appendChild(el('p', { text: 'Played on ' + Object.keys(days).length + ' of the last 7 days. These numbers are a rough guide to enjoyment and habits, not a medical test; good and bad days are normal.' }));
+    c.appendChild(el('p', { text: 'Played on ' + Object.keys(days).length + ' of the last 7 days. These numbers are a rough guide to enjoyment and habits, not a medical test; good and bad days are normal. Resetting the difficulty puts the levels back to 1 and keeps the answers.' }));
     c.appendChild(el('button', {
       'class': 'btn small', onclick: function () {
         if (!confirm('Put every game back to its easiest level?')) return;
-        Object.keys(GAME_NAMES).forEach(function (g) { store.remove('lvl_' + g); });
-        go(carer);
+        Object.keys(GAME_NAMES).forEach(function (g) {
+          if (!maxes[g]) return;
+          setLevel(g, 1, maxes[g]);
+          lvlCells[g].textContent = '1 of ' + maxes[g];
+        });
+        // unfinished puzzles were made at the old level, so start those afresh
+        store.remove('ws_state'); store.remove('sq_state');
+        flash('Difficulty reset');
       }
     }, 'Reset difficulty'));
 
