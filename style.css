@@ -317,3 +317,8 @@ body { background: #F7F7F4; }
 .sort-btns { width: 300px; margin-left: 24px; -webkit-flex-direction: column; flex-direction: column; -webkit-flex-wrap: nowrap; flex-wrap: nowrap; }
 @media (orientation: portrait) { .sort-btns { margin-left: 0; } }
 @media (orientation: portrait) { .jig-board { margin: 0 70px 10px; } .jig-board.whole { margin: 0; } }
+/* Missing Piece: shaped joins need a darker backing so white photos still show their edge */
+.jig-board { width: 360px; height: 270px; background: #E3E8E4; }
+.piece { padding: 8px; margin: 4px; background: #E3E8E4; }
+.piece canvas { height: 165px; }
+@media (orientation: portrait) { .jig-board { margin: 0 90px 10px; width: 400px; height: 300px; } }

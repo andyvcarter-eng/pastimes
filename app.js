@@ -91,6 +91,18 @@
   }
   function hasClass(e, c) { return (' ' + e.className + ' ').indexOf(' ' + c + ' ') > -1; }
   function addClass(e, c) { if (!hasClass(e, c)) e.className += ' ' + c; }
+  /* A wrong choice fades. With only two choices the right one glows straight away;
+   * with more, she gets another try first and it glows after the second wrong one.
+   * Returns true once the right answer is glowing. */
+  function wrongChoice(b, btns, right) {
+    b.disabled = true; addClass(b, 'faded');
+    var tries = btns.filter(function (x) { return hasClass(x, 'faded'); }).length;
+    if (btns.length > 2 && tries < 2) return false;
+    addClass(right, 'nudge');
+    return true;
+  }
+  function sayWrong(glowing) { say(glowing ? 'Try the glowing one.' : 'Not quite. Have another look.'); }
+  function byText(btns, t) { return btns.filter(function (x) { return x.textContent === t; })[0]; }
   function removeClass(e, c) { e.className = (' ' + e.className + ' ').replace(' ' + c + ' ', ' ').replace(/^\s+|\s+$/g, ''); }
 
   // timers are cleared whenever the screen changes, so nothing fires on the wrong screen
@@ -760,9 +772,7 @@
             say(spoken);
           } else {
             missed = true;
-            b.disabled = true; addClass(b, 'faded');
-            btns.forEach(function (x) { if (x.textContent === it.answer) addClass(x, 'nudge'); });
-            say('Not quite. Have another look.');
+            sayWrong(wrongChoice(b, btns, byText(btns, it.answer)));
           }
         });
         btns.push(b);
@@ -1257,9 +1267,9 @@
             moveOn(after, spoken);
             say(spoken);
           } else {
-            missed = true; b.disabled = true; addClass(b, 'faded');
-            btns.forEach(function (x) { if (x.textContent === p.name) addClass(x, 'nudge'); });
-            say('Not quite. This is ' + p.name + '.');
+            missed = true;
+            if (wrongChoice(b, btns, byText(btns, p.name))) say('Not quite. This is ' + p.name + '.');
+            else sayWrong(false);
           }
         });
         btns.push(b); choices.appendChild(b);
@@ -1787,8 +1797,7 @@
               singAlong(lines, msg + ' ' + (kind === 'singer' ? s.singer + ', singing ' + s.title : byline) + '. Sing along!');
             } else {
               missed = true;
-              b.disabled = true; addClass(b, 'faded');
-              btns.forEach(function (x) { if (x.textContent === right) addClass(x, 'nudge'); });
+              wrongChoice(b, btns, byText(btns, right)); // no voice, so the song isn't talked over
             }
           });
           btns.push(b); choices.appendChild(b);
@@ -1829,7 +1838,18 @@
   };
   // pairs that could fairly be argued about are never mixed
   var PIC_CLASH = { fruit: 'kitchen', kitchen: 'fruit', flowers: 'fruit' };
-  function picsIn(group) { return shuffle(PICS.filter(function (p) { return p.g === group; })); }
+  function picsIn(game, group) { return longestUnseen(game, PICS.filter(function (p) { return p.g === group; })); }
+  /* Pictures take turns: the ones not seen for longest come up first, so nothing
+   * repeats until the rest have had a go. Each game keeps its own turns. */
+  function longestUnseen(game, list) {
+    var seen = store.get('seen_' + game, {});
+    return shuffle(list.slice()).sort(function (a, b) { return (seen[a.file] || 0) - (seen[b.file] || 0); });
+  }
+  function markSeen(game, pics) {
+    var seen = store.get('seen_' + game, {});
+    pics.forEach(function (p) { if (p.file) seen[p.file] = Date.now(); });
+    store.set('seen_' + game, seen);
+  }
   function pickGroups(n) {
     var out = [];
     shuffle(Object.keys(PIC_GROUPS)).forEach(function (g) {
@@ -1886,18 +1906,34 @@
   }
 
   /* ---- Missing Piece: a two-piece jigsaw ----
-   * Level 1: two pieces to choose from. Level 2: three. Level 3: three alike
-   * pictures, and the missing half may be on either side. */
-  var JW = 440, JH = 330, JR = 34;
-  // the wavy join down the middle, with one round tab pointing right
-  function jigsawPath(ctx, side) {
-    var m = JW / 2;
+   * Level 1: two pieces, different pictures, same join.
+   * Level 2: three pieces, each with its own picture and its own join.
+   * Level 3: picture AND join both matter. One wrong piece has the right picture
+   * but doesn't fit; the other fits but has the wrong picture. The missing half
+   * may be on either side. */
+  var JW = 440, JH = 330, JX = 62;   // JX: the furthest a join reaches past the middle
+  var JOINS = ['round', 'square', 'point', 'double', 'wave'];
+  // a join: its kind, which way it pokes out, and how far down it sits
+  function makeJoin(kind) { return { kind: kind, d: Math.random() < 0.5 ? 1 : -1, y: pick([0.36, 0.5, 0.64]) }; }
+  function drawJoin(ctx, j) {
+    var m = JW / 2, y = JH * j.y, d = j.d;
+    function knob(cy, r) {
+      ctx.lineTo(m, cy - 0.8 * r);
+      if (d > 0) ctx.arc(m + 0.6 * r, cy, r, -2.2143, 2.2143, false);
+      else ctx.arc(m - 0.6 * r, cy, r, -0.9273, 0.9273, true);
+    }
+    if (j.kind === 'round') knob(y, 36);
+    else if (j.kind === 'double') { knob(JH * 0.27, 27); knob(JH * 0.73, 27); }
+    else if (j.kind === 'square') { ctx.lineTo(m, y - 32); ctx.lineTo(m + d * 54, y - 32); ctx.lineTo(m + d * 54, y + 32); ctx.lineTo(m, y + 32); }
+    else if (j.kind === 'point') { ctx.lineTo(m, y - 48); ctx.lineTo(m + d * 60, y); ctx.lineTo(m, y + 48); }
+    else ctx.bezierCurveTo(m + d * 190, JH * 0.33, m - d * 190, JH * 0.67, m, JH);
+    ctx.lineTo(m, JH);
+  }
+  function jigsawPath(ctx, side, join) {
     ctx.beginPath();
     ctx.moveTo(side === 'left' ? 0 : JW, 0);
-    ctx.lineTo(m, 0);
-    ctx.lineTo(m, JH / 2 - 0.8 * JR);
-    ctx.arc(m + 0.6 * JR, JH / 2, JR, -2.2143, 2.2143, false);
-    ctx.lineTo(m, JH);
+    ctx.lineTo(JW / 2, 0);
+    drawJoin(ctx, join);
     ctx.lineTo(side === 'left' ? 0 : JW, JH);
     ctx.closePath();
   }
@@ -1905,9 +1941,9 @@
     var k = Math.max(JW / img.width, JH / img.height), w = img.width * k, h = img.height * k;
     ctx.drawImage(img, (JW - w) / 2, (JH - h) / 3, w, h);   // a little above centre, for faces
   }
-  function drawHalf(ctx, img, side) {
-    ctx.save(); jigsawPath(ctx, side); ctx.clip(); drawCover(ctx, img); ctx.restore();
-    jigsawPath(ctx, side); ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,.45)'; ctx.stroke();
+  function drawHalf(ctx, img, side, join) {
+    ctx.save(); jigsawPath(ctx, side, join); ctx.clip(); drawCover(ctx, img); ctx.restore();
+    jigsawPath(ctx, side, join); ctx.lineWidth = 4; ctx.strokeStyle = '#33434b'; ctx.stroke();
   }
   function loadImages(list, cb) {
     var left = list.length, imgs = [];
@@ -1922,31 +1958,37 @@
     var family = shuffle(getPeople().filter(function (p) { return photoOf(p.id); })).slice(0, 1).map(function (p) {
       return { n: p.name, words: 'It is ' + describe(p) + '.', s: photoOf(p.id), g: 'family' };
     });
-    var todo = shuffle(family.concat(shuffle(PICS.slice()).slice(0, 6 - family.length)));
+    var todo = shuffle(family.concat(longestUnseen('jigsaw', PICS).slice(0, 6 - family.length)));
     pictureRounds({
       id: 'jigsaw', title: 'Missing Piece', max: 3, total: todo.length, screen: jigsaw, done: 'All the pictures are finished.',
       setup: function (area, level, round) {
-        var p = todo[round.n], gap = level === 3 && Math.random() < 0.5 ? 'left' : 'right', kept = gap === 'left' ? 'right' : 'left';
-        var others = shuffle(PICS.filter(function (o) { return o !== p && (level < 3 || p.g === 'family' || o.g === p.g); })).slice(0, level === 1 ? 1 : 2);
-        area.appendChild(el('div', { 'class': 'prompt smaller', text: 'Which piece finishes the picture?' }));
+        var p = todo[round.n], ask = level === 3 ? 'Which piece fits? Look at the shape too.' : 'Which piece finishes the picture?',
+          gap = level === 3 && Math.random() < 0.5 ? 'left' : 'right', kept = gap === 'left' ? 'right' : 'left';
+        var kinds = shuffle(JOINS.slice()), join = makeJoin(kinds[0]);
+        var others = shuffle(PICS.filter(function (o) { return o !== p; }));
+        markSeen('jigsaw', [p]);
+        // each piece: a picture and a join. The first is the right one.
+        var pieces = [{ p: p, j: join }];
+        if (level === 1) pieces.push({ p: others[0], j: join });
+        else if (level === 2) pieces.push({ p: others[0], j: makeJoin(kinds[1]) }, { p: others[1], j: makeJoin(kinds[2]) });
+        else pieces.push({ p: p, j: makeJoin(kinds[1]) }, { p: others[0], j: join });
+        area.appendChild(el('div', { 'class': 'prompt smaller', text: ask }));
         var row = el('div', { 'class': 'jig choices' });
         area.appendChild(row);
-        loadImages([p].concat(others), function (imgs) {
+        loadImages(pieces.map(function (x) { return x.p; }), function (imgs) {
           var board = el('canvas', { width: JW, height: JH, 'class': 'jig-board' }), bx = board.getContext('2d');
-          jigsawPath(bx, gap); bx.fillStyle = '#fff'; bx.fill();
-          drawHalf(bx, imgs[0], kept);
+          drawHalf(bx, imgs[0], kept, join);
           row.appendChild(board);
           var btns = [];
-          shuffle(imgs.map(function (_, i) { return i; })).forEach(function (i) {
-            // the right-hand piece is exactly half; the left-hand one is wider by its tab
-            var w = gap === 'left' ? JW / 2 + 1.6 * JR + 3 : JW / 2 + 3;
-            var cv = el('canvas', { width: w, height: JH }), x = cv.getContext('2d');
-            if (gap === 'right') x.translate(3 - JW / 2, 0);
-            drawHalf(x, imgs[i], gap);
+          shuffle(pieces.map(function (_, i) { return i; })).forEach(function (i) {
+            // every piece gets the same size of canvas, whichever way its join goes
+            var cv = el('canvas', { width: JW / 2 + JX + 3, height: JH }), x = cv.getContext('2d');
+            if (gap === 'right') x.translate(JX + 3 - JW / 2, 0);
+            drawHalf(x, imgs[i], gap, pieces[i].j);
             var b = el('button', { 'class': 'piece', 'aria-label': 'Piece' }, cv);
             b.addEventListener('click', function () {
               if (round.over() || b.disabled) return;
-              if (i !== 0) { round.wrong(); b.disabled = true; addClass(b, 'faded'); btns[0].className = 'piece nudge'; return; }
+              if (i !== 0) { round.wrong(); sayWrong(wrongChoice(b, btns, btns[0])); return; }
               bx.clearRect(0, 0, JW, JH); drawCover(bx, imgs[0]);
               btns.forEach(function (o) { o.style.display = 'none'; });
               addClass(board, 'whole');
@@ -1954,7 +1996,7 @@
             });
             btns[i] = b; row.appendChild(b);
           });
-          if (round.n === 0) say('Which piece finishes the picture?');
+          if (round.n === 0) say(ask);
         });
       }
     });
@@ -1965,17 +2007,19 @@
     pictureRounds({
       id: 'oddone', title: 'Odd One Out', max: 2, total: 6, screen: oddOneOut, done: 'You found all the odd ones out.',
       setup: function (area, level, round) {
-        var gs = pickGroups(2), odd = picsIn(gs[1])[0], same = picsIn(gs[0]).slice(0, level === 1 ? 2 : 3);
+        var gs = pickGroups(2), odd = picsIn('oddone', gs[1])[0], same = picsIn('oddone', gs[0]).slice(0, level === 1 ? 2 : 3);
+        markSeen('oddone', same.concat([odd]));
         area.appendChild(el('div', { 'class': 'prompt smaller', text: 'Which one is the odd one out?' }));
-        var row = el('div', { 'class': 'choices' }), oddBtn;
+        var row = el('div', { 'class': 'choices' }), oddBtn, btns = [];
         shuffle(same.concat([odd])).forEach(function (p) {
           var b = el('button', { 'class': 'pic-btn' + (level === 1 ? ' big' : '') }, [picture(p), el('span', { text: p.n })]);
           b.addEventListener('click', function () {
             if (round.over() || b.disabled) return;
             if (p === odd) { addClass(b, 'correct'); removeClass(b, 'nudge'); round.right('The others are all ' + PIC_GROUPS[gs[0]].all + '.'); }
-            else { round.wrong(); b.disabled = true; addClass(b, 'faded'); addClass(oddBtn, 'nudge'); }
+            else { round.wrong(); sayWrong(wrongChoice(b, btns, oddBtn)); }
           });
           if (p === odd) oddBtn = b;
+          btns.push(b);
           row.appendChild(b);
         });
         area.appendChild(row);
@@ -1987,12 +2031,13 @@
   /* ---- Sort It Out: which group does it belong in? ---- */
   function sortItOut() {
     var level = getLevel('sortit', 1, 2), gs = pickGroups(level + 1), items = [];
-    gs.forEach(function (g) { items = items.concat(picsIn(g).slice(0, level === 1 ? 4 : 3)); });
+    gs.forEach(function (g) { items = items.concat(picsIn('sortit', g).slice(0, level === 1 ? 4 : 3)); });
     items = shuffle(items).slice(0, 8);
     pictureRounds({
       id: 'sortit', title: 'Sort It Out', max: 2, total: items.length, screen: sortItOut, done: 'Everything is in its place.',
       setup: function (area, lvl, round) {
         var p = items[round.n], btns = {};
+        markSeen('sortit', [p]);
         area.appendChild(el('div', { 'class': 'prompt smaller', text: 'Where does this belong?' }));
         var row = el('div', { 'class': 'choices sort-btns' });
         gs.forEach(function (g) {
@@ -2000,7 +2045,7 @@
           b.addEventListener('click', function () {
             if (round.over() || b.disabled) return;
             if (g === p.g) { addClass(b, 'correct'); removeClass(b, 'nudge'); round.right(p.n + ': ' + PIC_GROUPS[g].label.toLowerCase() + '.'); }
-            else { round.wrong(); b.disabled = true; addClass(b, 'faded'); addClass(btns[p.g], 'nudge'); }
+            else { round.wrong(); sayWrong(wrongChoice(b, gs.map(function (x) { return btns[x]; }), btns[p.g])); }
           });
           row.appendChild(b);
         });
@@ -2014,10 +2059,11 @@
 
   /* ---- Remember When?: pictures to chat about. No answers, no hurry. ---- */
   function rememberWhen() {
-    var c = screen('Remember When?'), list = shuffle(PICS.filter(function (p) { return p.q; })).slice(0, 6), n = 0;
+    var c = screen('Remember When?'), list = longestUnseen('remember', PICS.filter(function (p) { return p.q; })).slice(0, 6), n = 0;
     function show() {
       c.innerHTML = '';
       var p = list[n], last = n === list.length - 1;
+      markSeen('remember', [p]);
       c.appendChild(el('div', { 'class': 'remember' }, [
         picture(p, 'pic large'),
         el('div', { 'class': 'remember-words' }, [
