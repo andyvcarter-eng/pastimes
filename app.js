@@ -11,7 +11,7 @@
 
   // Raise this by one for every new version. It shows on the home page, and
   // build_single.py copies it into sw.js so installed copies update themselves.
-  var VERSION = 18;
+  var VERSION = 19;
 
   var APP = document.getElementById('app');
 
@@ -1491,14 +1491,15 @@
         later(function () { doneScreen(c, 'House!', 'A full card. ' + praise(), bingo); }, 2200);
         return;
       }
-      var line = null;
-      if (!gotLine) lines.forEach(function (l) { if (!line && l.every(function (x) { return daubed[x]; })) line = l; });
-      if (line) {
+      // one number can finish a row and a column together, so there may be two
+      var made = gotLine ? [] : lines.filter(function (l) { return l.every(function (x) { return daubed[x]; }); });
+      if (made.length) {
+        var two = made.length > 1;
         gotLine = true;
-        line.forEach(function (x) { addClass(btnFor[x], 'in-line'); });
-        goal.textContent = 'You got a line! Now for a full house.';
-        flash('Line!');
-        var words = "Line! Well done, you've got a line. Now let's carry on for a full house.";
+        made.forEach(function (l) { l.forEach(function (x) { if (!/in-line/.test(btnFor[x].className)) addClass(btnFor[x], 'in-line'); }); });
+        goal.textContent = (two ? 'You got two lines!' : 'You got a line!') + ' Now for a full house.';
+        flash(two ? 'Two lines!' : 'Line!');
+        var words = (two ? "Two lines at once! Well done." : "Line! Well done, you've got a line.") + " Now let's carry on for a full house.";
         say(words);
         // let the cheer finish before the next number, even if one was about to be called
         clearTimers(); scheduled = false;
