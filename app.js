@@ -9,6 +9,10 @@
 (function () {
   'use strict';
 
+  // Raise this by one for every new version. It shows on the home page, and
+  // build_single.py copies it into sw.js so installed copies update themselves.
+  var VERSION = 18;
+
   var APP = document.getElementById('app');
 
   /* =====================================================================
@@ -230,6 +234,34 @@
     }
   }
 
+  // Nothing in a game may need scrolling to be found: if a screen is too tall,
+  // draw it a little smaller. It only ever shrinks during one question, so
+  // things don't jump about. (Helper is a long page and scrolls as normal.)
+  var fitTimer = null, fitFor = null, fitZoom = 1;
+  function fitScreen() {
+    fitTimer = null;
+    var c = APP.querySelector('.content, .home');
+    if (!c || /carer/.test(c.className)) { fitFor = null; return; }
+    if (fitFor !== c.firstChild) { fitFor = c.firstChild; fitZoom = 1; }
+    c.style.zoom = fitZoom;
+    while (fitZoom > 0.55 && APP.scrollHeight > APP.clientHeight + 1) {
+      fitZoom = Math.round((fitZoom - 0.03) * 100) / 100;
+      c.style.zoom = fitZoom;
+    }
+  }
+  function fitSoon() { if (!fitTimer) fitTimer = setTimeout(fitScreen, 0); }
+  if (window.MutationObserver) new MutationObserver(fitSoon).observe(APP, { childList: true, subtree: true, characterData: true });
+  APP.addEventListener('load', fitSoon, true);   // pictures arriving
+  window.addEventListener('resize', function () { fitFor = null; fitSoon(); });
+
+  // the last answer of a set: Finish sits beside the message, not below it
+  function addFinish(after, fn) {
+    var words = el('div', { 'class': 'after-words' });
+    while (after.firstChild) words.appendChild(after.firstChild);
+    after.appendChild(words);
+    after.appendChild(el('button', { 'class': 'btn primary finish', onclick: fn }, 'Finish'));
+  }
+
   // If the page is reloaded by accident, reopen the game that was being played
   // (word search and number square also keep their puzzle; see saveState).
   function screenId(fn) {
@@ -411,7 +443,7 @@
     var words = all ? ["Today's games are done!", 'Play three more'] : t.done ? ["Today's Games", 'Carry on'] : ["Today's Games", 'Start'];
     return el('button', { 'class': 'today-btn' + (all ? ' done' : ''), onclick: startToday }, [
       el('span', { 'class': 'today-play', html: all ? '<svg viewBox="0 0 48 48"><path d="M10 25l10 10 19-22" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg>' : '<svg viewBox="0 0 48 48"><path d="M14 7l27 17-27 17z" fill="currentColor"/></svg>' }),
-      el('span', { 'class': 'today-words' }, [el('b', { text: words[0] }), el('span', { text: words[1] })])
+      el('span', { 'class': 'today-words' }, [el('span', { text: words[0] }), el('b', { text: words[1] })])
     ]);
   }
 
@@ -511,6 +543,8 @@
     if (s.name) greet += ', ' + s.name;
     var dateText = ordinal(now.getDate()) + ' ' + MONTHS[now.getMonth()] + ' ' + now.getFullYear();
 
+    var page = el('div', { 'class': 'home' });
+    APP.appendChild(page);
     var head = el('div', { 'class': 'home-head' });
     var p = photoOfTheDay();
     if (p) {
@@ -525,9 +559,9 @@
       el('div', { 'class': 'greet', text: greet })
     ]));
     head.appendChild(todayButton());
-    APP.appendChild(head);
-
-    APP.appendChild(gameTiles(GAMES));
+    page.appendChild(head);
+    page.appendChild(gameTiles(GAMES));
+    APP.appendChild(el('div', { 'class': 'version', text: 'Version ' + VERSION }));
 
     // Helper settings: press and hold, so a stray tap doesn't open them
     var holdTimer = null;
@@ -815,7 +849,7 @@
       it.render(promptBox);
       c.appendChild(promptBox);
       var choices = el('div', { 'class': 'choices' });
-      var after = el('div', { 'class': 'after' });
+      var after = el('div', { 'class': 'after roomy' });
       var btns = [];
       shuffle(it.options.slice()).forEach(function (opt) {
         var b = el('button', { 'class': 'btn choice', text: opt });
@@ -835,7 +869,7 @@
             var spoken = msg + ' ' + (it.sayAfter || '');
             if (idx === items.length - 1) {
               // end of the set: wait for her to tap Finish
-              after.appendChild(el('button', { 'class': 'btn primary', onclick: finish }, 'Finish'));
+              addFinish(after, finish);
             } else {
               // move on by itself after a pause
               later(function () { idx++; show(); }, pauseFor(spoken));
@@ -1390,10 +1424,16 @@
     var called = [], daubed = {}, nudged = {}, btnFor = {};
     var waiting = null, scheduled = false, paused = false, left = L.n, nudges = 0;
 
-    c.appendChild(el('div', { 'class': 'instruction', text: 'When a number on your card is called, tap it.' }));
+    // first a line (a row or a column), then on to a full house
+    var goal = el('div', { 'class': 'instruction bingo-goal', text: 'Tap your numbers when they are called. First, get a line, across or down.' });
+    c.appendChild(goal);
+    var lines = [], gotLine = false;
     var card = el('div', { 'class': 'bingo-card' }), row = null;
     cardNums.forEach(function (n, k) {
       if (k % L.cols === 0) { row = el('div', { 'class': 'bingo-row' }); card.appendChild(row); }
+      var across = Math.floor(k / L.cols), down = L.n / L.cols + k % L.cols;   // rows first, then columns
+      (lines[across] = lines[across] || []).push(n);
+      (lines[down] = lines[down] || []).push(n);
       var b = el('button', { 'class': 'bingo-num', text: String(n), onclick: function () { daub(n, b); } });
       btnFor[n] = b; row.appendChild(b);
     });
@@ -1449,6 +1489,20 @@
         say('House! A full card!');
         flash('House!');
         later(function () { doneScreen(c, 'House!', 'A full card. ' + praise(), bingo); }, 2200);
+        return;
+      }
+      var line = null;
+      if (!gotLine) lines.forEach(function (l) { if (!line && l.every(function (x) { return daubed[x]; })) line = l; });
+      if (line) {
+        gotLine = true;
+        line.forEach(function (x) { addClass(btnFor[x], 'in-line'); });
+        goal.textContent = 'You got a line! Now for a full house.';
+        flash('Line!');
+        var words = "Line! Well done, you've got a line. Now let's carry on for a full house.";
+        say(words);
+        // let the cheer finish before the next number, even if one was about to be called
+        clearTimers(); scheduled = false;
+        if (waiting === null) schedule(pauseFor(words) + 800);
         return;
       }
       flash(praise());
@@ -1947,7 +2001,7 @@
       c.innerHTML = '';
       var missed = false, over = false, last = n === cfg.total - 1;
       c.appendChild(el('div', { 'class': 'counter', text: (n + 1) + ' of ' + cfg.total }));
-      var area = el('div', { 'class': 'pic-area' }), after = el('div', { 'class': 'after' });
+      var area = el('div', { 'class': 'pic-area' }), after = el('div', { 'class': 'after roomy' });
       c.appendChild(area); c.appendChild(after);
       cfg.setup(area, level, {
         n: n,
@@ -1962,7 +2016,7 @@
           after.appendChild(el('div', { 'class': 'praise', text: msg }));
           after.appendChild(el('div', { 'class': 'extra', text: words }));
           chime(); say(msg + ' ' + words);
-          if (last) after.appendChild(el('button', { 'class': 'btn primary', onclick: finish }, 'Finish'));
+          if (last) addFinish(after, finish);
           else later(function () { n++; show(); }, pauseFor(msg + ' ' + words));
         }
       });
