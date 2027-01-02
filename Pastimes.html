@@ -457,7 +457,7 @@ window.PASTIMES_PICS = [{"n":"Apple","a":"an apple","g":"fruit","file":"Gala app
 
   // Raise this by one for every new version. It shows on the home page, and
   // build_single.py copies it into sw.js so installed copies update themselves.
-  var VERSION = 19;
+  var VERSION = 20;
 
   var APP = document.getElementById('app');
 
@@ -1035,16 +1035,37 @@ window.PASTIMES_PICS = [{"n":"Apple","a":"an apple","g":"fruit","file":"Gala app
     { name: 'Numbers', words: ['ONE', 'TWO', 'SIX', 'TEN', 'FOUR', 'FIVE', 'NINE', 'THREE', 'SEVEN', 'EIGHT', 'TWELVE', 'DOZEN', 'SCORE'] },
     { name: 'Seaside', words: ['SAND', 'SEA', 'PIER', 'SHELL', 'WAVE', 'BOAT', 'CRAB', 'DECKCHAIR', 'ROCK', 'GULL', 'BEACH', 'SOUTHEND'] }
   ];
-  // Level 1 = small grid, across only. Higher levels add down and diagonal words.
+  // Level 1 = small grid, across only. Down joins at 2, diagonals at 3,
+  // backwards (right to left and bottom to top) at 4, and every direction at 5.
   var WS_LEVELS = [null,
     { size: 6, count: 3, dirs: [[0, 1]] },
     { size: 7, count: 4, dirs: [[0, 1], [1, 0]] },
-    { size: 8, count: 5, dirs: [[0, 1], [1, 0]] },
-    { size: 8, count: 6, dirs: [[0, 1], [1, 0], [1, 1]] },
-    { size: 9, count: 7, dirs: [[0, 1], [1, 0], [1, 1]] }
+    { size: 8, count: 5, dirs: [[0, 1], [1, 0], [1, 1]] },
+    { size: 8, count: 6, dirs: [[0, 1], [1, 0], [1, 1], [0, -1], [-1, 0]] },
+    { size: 9, count: 7, dirs: [[0, 1], [1, 0], [1, 1], [0, -1], [-1, 0], [-1, -1], [-1, 1], [1, -1]] }
   ];
   var WS_MAX = 5;
   var FILLER = 'AABCDEEEFGHIILMNNOOPRRSSTTUWY';
+
+  // Words nobody wants to find by accident in the spare letters
+  var WS_AVOID = /TIT|ARSE|SHIT|CUNT|FUCK|PISS|TURD|WANK|COCK|DEAD|DIED|DYING/;
+  function hasUnwanted(grid, size, placed) {
+    var words = placed.map(function (p) { return p.word; }).join(' ');
+    var steps = [[0, 1], [1, 0], [1, 1], [1, -1]];
+    for (var r = 0; r < size; r++) for (var c = 0; c < size; c++) for (var d = 0; d < 4; d++) {
+      // read each line once, from its edge
+      var pr = r - steps[d][0], pc = c - steps[d][1];
+      if (pr >= 0 && pc >= 0 && pc < size) continue;
+      var line = '';
+      for (var y = r, x = c; y < size && x >= 0 && x < size; y += steps[d][0], x += steps[d][1]) line += grid[y][x];
+      var both = [line, line.split('').reverse().join('')];
+      for (var b = 0; b < 2; b++) {
+        var m = WS_AVOID.exec(both[b]);
+        if (m && words.indexOf(m[0]) < 0) return true; // fine inside a listed word, such as COCKNEY
+      }
+    }
+    return false;
+  }
 
   function buildWordSearch(lv) {
     var L = WS_LEVELS[lv];
@@ -1053,13 +1074,14 @@ window.PASTIMES_PICS = [{"n":"Apple","a":"an apple","g":"fruit","file":"Gala app
       var cand = shuffle(theme.words.filter(function (w) { return w.length <= L.size; }));
       var grid = [], r, c, i, k;
       for (r = 0; r < L.size; r++) { grid.push([]); for (c = 0; c < L.size; c++) grid[r].push(null); }
-      var placed = [];
+      var placed = [], order = shuffle(L.dirs.slice());
       for (i = 0; i < cand.length && placed.length < L.count; i++) {
         var w = cand[i], ok = false;
         for (var t = 0; t < 120 && !ok; t++) {
-          var d = pick(L.dirs);
-          var r0 = randInt(0, L.size - 1 - d[0] * (w.length - 1));
-          var c0 = randInt(0, L.size - 1 - d[1] * (w.length - 1));
+          // take the directions in turn, so each puzzle has a good mixture
+          var d = t < 60 ? order[placed.length % order.length] : pick(L.dirs), span = w.length - 1;
+          var r0 = randInt(d[0] < 0 ? span : 0, L.size - 1 - (d[0] > 0 ? span : 0));
+          var c0 = randInt(d[1] < 0 ? span : 0, L.size - 1 - (d[1] > 0 ? span : 0));
           var fits = true;
           for (k = 0; k < w.length; k++) {
             var ch = grid[r0 + d[0] * k][c0 + d[1] * k];
@@ -1076,6 +1098,7 @@ window.PASTIMES_PICS = [{"n":"Apple","a":"an apple","g":"fruit","file":"Gala app
         for (r = 0; r < L.size; r++) for (c = 0; c < L.size; c++) {
           if (grid[r][c] === null) grid[r][c] = FILLER.charAt(randInt(0, FILLER.length - 1));
         }
+        if (hasUnwanted(grid, L.size, placed)) continue;
         return { theme: theme.name, size: L.size, grid: grid, words: placed };
       }
     }
@@ -1093,7 +1116,7 @@ window.PASTIMES_PICS = [{"n":"Apple","a":"an apple","g":"fruit","file":"Gala app
     function saveState() { store.set('ws_state', { ws: ws, hints: hints, level: level }); }
     saveState();
 
-    c.appendChild(el('div', { 'class': 'instruction', text: 'Swipe across a word, or tap its first and last letters.' }));
+    c.appendChild(el('div', { 'class': 'instruction', text: 'Swipe along a word, or tap its first and last letters.' }));
     var wrap = el('div', { 'class': 'ws-wrap' });
     var gridEl = el('div', { 'class': 'ws-grid' });
     var cells = [];
@@ -1138,7 +1161,7 @@ window.PASTIMES_PICS = [{"n":"Apple","a":"an apple","g":"fruit","file":"Gala app
       for (var k = 0; k < w.word.length; k++) addClass(cells[w.r + w.dr * k][w.c + w.dc * k], 'f' + (i % 6));
       addClass(listItems[i], 'found');
     });
-    say('Word search. The theme is ' + ws.theme + '. Swipe across a word, or tap its first and last letters.');
+    say('Word search. The theme is ' + ws.theme + '. Swipe along a word, or tap its first and last letters.');
 
     function clearSel() { if (sel) { removeClass(cells[sel.r][sel.c], 'sel'); sel = null; } }
     function clearHint() {
@@ -1146,14 +1169,42 @@ window.PASTIMES_PICS = [{"n":"Apple","a":"an apple","g":"fruit","file":"Gala app
     }
     function endOf(w) { return { r: w.r + w.dr * (w.word.length - 1), c: w.c + w.dc * (w.word.length - 1) }; }
 
-    // index of the unfound word running between two cells (either direction), or -1
-    function wordBetween(a, b) {
+    // The straight line of cells from a towards b. If b is a little off the
+    // line, the nearest of the eight directions is used.
+    function lineOf(a, b) {
+      var dr = b.r - a.r, dc = b.c - a.c, far = Math.max(Math.abs(dr), Math.abs(dc)), out = [a];
+      if (!far) return out;
+      var turn = Math.round(Math.atan2(dr, dc) / (Math.PI / 4)) * (Math.PI / 4);
+      var sr = Math.round(Math.sin(turn)), sc = Math.round(Math.cos(turn));
+      for (var k = 1; k <= far; k++) {
+        var y = a.r + sr * k, x = a.c + sc * k;
+        if (y < 0 || x < 0 || y >= ws.size || x >= ws.size) break;
+        out.push({ r: y, c: x });
+      }
+      return out;
+    }
+    // Index of the unfound word spelled by a line of cells, or -1. Either
+    // direction counts, and so does a copy made by chance somewhere else.
+    function wordOn(line) {
+      if (line.length < 2) return -1;
+      var text = line.map(function (p) { return ws.grid[p.r][p.c]; }).join('');
+      var back = text.split('').reverse().join('');
       for (var i = 0; i < ws.words.length; i++) {
         var w = ws.words[i];
-        if (w.found) continue;
-        var e = endOf(w);
-        if ((a.r === w.r && a.c === w.c && b.r === e.r && b.c === e.c) ||
-            (a.r === e.r && a.c === e.c && b.r === w.r && b.c === w.c)) return i;
+        if (w.found || (w.word !== text && w.word !== back)) continue;
+        var from = w.word === text ? line[0] : line[line.length - 1];
+        var to = w.word === text ? line[line.length - 1] : line[0], n = line.length - 1;
+        w.r = from.r; w.c = from.c; w.dr = (to.r - from.r) / n; w.dc = (to.c - from.c) / n;
+        return i;
+      }
+      return -1;
+    }
+    // A swipe may also run one letter too far at either end
+    function wordSwiped(line) {
+      var tries = [[0, 0], [0, 1], [1, 0], [1, 1]];
+      for (var t = 0; t < 4; t++) {
+        var hit = wordOn(line.slice(tries[t][0], line.length - tries[t][1]));
+        if (hit > -1) return hit;
       }
       return -1;
     }
@@ -1161,7 +1212,8 @@ window.PASTIMES_PICS = [{"n":"Apple","a":"an apple","g":"fruit","file":"Gala app
     function tap(r, c2) {
       if (!sel) { sel = { r: r, c: c2 }; addClass(cells[r][c2], 'sel'); return; }
       if (sel.r === r && sel.c === c2) { clearSel(); return; }
-      var hit = wordBetween(sel, { r: r, c: c2 });
+      var line = lineOf(sel, { r: r, c: c2 }), last = line[line.length - 1];
+      var hit = last.r === r && last.c === c2 ? wordOn(line) : -1; // taps must be exact
       if (hit > -1) { found(ws.words[hit], hit); return; }
       // Not a word: quietly move the selection to the new letter (no error shown)
       clearSel();
@@ -1169,8 +1221,7 @@ window.PASTIMES_PICS = [{"n":"Apple","a":"an apple","g":"fruit","file":"Gala app
     }
 
     /* ---- Swiping: drag a finger from the first letter to the last ----
-     * Letters light up along the line as the finger moves. A straight line
-     * (across, down or diagonal) is needed; anything else just lights the start. */
+     * Letters light up along the line as the finger moves, in any direction. */
     var drag = null, dragCells = [], justDragged = false;
     function cellAt(x, y) {
       var t = document.elementFromPoint(x, y);
@@ -1180,14 +1231,8 @@ window.PASTIMES_PICS = [{"n":"Apple","a":"an apple","g":"fruit","file":"Gala app
     function paintDrag(to) {
       for (var i = 0; i < dragCells.length; i++) removeClass(dragCells[i], 'drag');
       dragCells = [];
-      var dr = to.r - drag.r, dc = to.c - drag.c;
-      var straight = dr === 0 || dc === 0 || Math.abs(dr) === Math.abs(dc);
-      var n = straight ? Math.max(Math.abs(dr), Math.abs(dc)) : 0;
-      var sr = n ? dr / n : 0, sc = n ? dc / n : 0;
-      for (var k = 0; k <= n; k++) {
-        var cellEl = cells[drag.r + sr * k][drag.c + sc * k];
-        addClass(cellEl, 'drag'); dragCells.push(cellEl);
-      }
+      dragCells = lineOf(drag, to).map(function (p) { return cells[p.r][p.c]; });
+      for (var k = 0; k < dragCells.length; k++) addClass(dragCells[k], 'drag');
     }
     // Follow just the finger that started the swipe, so a thumb resting
     // elsewhere on the screen doesn't interfere.
@@ -1223,7 +1268,7 @@ window.PASTIMES_PICS = [{"n":"Apple","a":"an apple","g":"fruit","file":"Gala app
       if (!moved) return; // a plain tap: the click handler deals with it
       justDragged = true;
       setTimeout(function () { justDragged = false; }, 400);
-      var hit = wordBetween(start, end);
+      var hit = wordSwiped(lineOf(start, end));
       if (hit > -1) found(ws.words[hit], hit);
       // not a word: nothing happens, no error shown
     }
